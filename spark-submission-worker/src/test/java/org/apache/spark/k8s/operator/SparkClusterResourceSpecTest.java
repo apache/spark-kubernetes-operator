@@ -40,6 +40,7 @@ import io.fabric8.kubernetes.api.model.apps.StatefulSet;
 import io.fabric8.kubernetes.api.model.apps.StatefulSetSpec;
 import io.fabric8.kubernetes.api.model.apps.StatefulSetSpecBuilder;
 import io.fabric8.kubernetes.api.model.networking.v1.NetworkPolicy;
+import io.fabric8.kubernetes.api.model.networking.v1.NetworkPolicyPeerBuilder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -90,6 +91,7 @@ class SparkClusterResourceSpecTest {
     when(workerSpec.getStatefulSetMetadata()).thenReturn(objectMeta);
     when(workerSpec.getServiceSpec()).thenReturn(serviceSpec);
     when(workerSpec.getServiceMetadata()).thenReturn(objectMeta);
+    // Mockito defaults Integer to 0 rather than null, so unset has to be stubbed explicitly.
     when(workerSpec.getMetricsPort()).thenReturn(null);
   }
 
@@ -406,16 +408,39 @@ class SparkClusterResourceSpecTest {
   }
 
   @Test
-  void testWorkerNetworkPolicyWithMetricsPort() {
+  void testWorkerNetworkPolicyWithMetricsIngress() {
+    var scraper = new NetworkPolicyPeerBuilder()
+        .withNewNamespaceSelector()
+        .addToMatchLabels("kubernetes.io/metadata.name", "monitoring")
+        .endNamespaceSelector()
+        .build();
     when(workerSpec.getMetricsPort()).thenReturn(9404);
+    when(workerSpec.getMetricsIngress()).thenReturn(List.of(scraper));
     SparkClusterResourceSpec spec = new SparkClusterResourceSpec(cluster, new SparkConf());
     NetworkPolicy policy = spec.getWorkerNetworkPolicy();
     assertEquals(2, policy.getSpec().getIngress().size());
 
     var metricsIngress = policy.getSpec().getIngress().get(1);
-    assertTrue(metricsIngress.getFrom().isEmpty());
+    assertEquals(List.of(scraper), metricsIngress.getFrom());
     assertEquals(1, metricsIngress.getPorts().size());
     assertEquals(new IntOrString(9404), metricsIngress.getPorts().get(0).getPort());
+    assertEquals("TCP", metricsIngress.getPorts().get(0).getProtocol());
+  }
+
+  @Test
+  void testWorkerNetworkPolicyWithMetricsPortButNoIngress() {
+    when(workerSpec.getMetricsPort()).thenReturn(9404);
+    when(workerSpec.getMetricsIngress()).thenReturn(List.of());
+    SparkClusterResourceSpec spec = new SparkClusterResourceSpec(cluster, new SparkConf());
+    assertEquals(1, spec.getWorkerNetworkPolicy().getSpec().getIngress().size());
+  }
+
+  @Test
+  void testWorkerNetworkPolicyWithMetricsIngressButNoPort() {
+    when(workerSpec.getMetricsIngress())
+        .thenReturn(List.of(new NetworkPolicyPeerBuilder().build()));
+    SparkClusterResourceSpec spec = new SparkClusterResourceSpec(cluster, new SparkConf());
+    assertEquals(1, spec.getWorkerNetworkPolicy().getSpec().getIngress().size());
   }
 
   @Test
