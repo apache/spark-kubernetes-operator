@@ -140,6 +140,29 @@ class SparkOperatorConfManagerTest {
     Assertions.assertNull(confManager.getValue(unknownKey));
   }
 
+  @Test
+  void testEmptyOverrideFallsBackToInitialValue() {
+    String key = "spark.kubernetes.operator.test.emptyOverride";
+    System.setProperty(key, "initial");
+    try {
+      registerDynamicOption(key);
+      SparkOperatorConfManager confManager = new SparkOperatorConfManager();
+
+      // The empty override is kept by refresh, but getValue treats it as unset.
+      confManager.refresh(Map.of(key, ""));
+      Assertions.assertEquals("", confManager.configOverrides.getProperty(key));
+      Assertions.assertEquals("initial", confManager.getValue(key));
+
+      confManager.refresh(Map.of(key, "override"));
+      Assertions.assertEquals("override", confManager.getValue(key));
+
+      confManager.refresh(Map.of());
+      Assertions.assertEquals("initial", confManager.getValue(key));
+    } finally {
+      System.clearProperty(key);
+    }
+  }
+
   /** Builds a throwaway {@link ConfigOption} so {@code key} is registered as overridable. */
   private static void registerDynamicOption(String key) {
     ConfigOption.<String>builder()
