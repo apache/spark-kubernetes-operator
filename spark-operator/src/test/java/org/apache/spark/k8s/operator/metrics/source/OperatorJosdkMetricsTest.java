@@ -117,7 +117,7 @@ class OperatorJosdkMetricsTest {
 
   @Test
   void testTimeControllerExecutionWithFailingSuccessTypeName() {
-    TestingExecutionBase<SparkApplication> execution =
+    TestingExecutionBase<Object> execution =
         new TestingExecutionBase<>() {
           @Override
           public String successTypeName(Object o) {
