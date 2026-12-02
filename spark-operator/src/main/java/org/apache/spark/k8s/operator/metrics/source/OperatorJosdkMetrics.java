@@ -241,15 +241,13 @@ public class OperatorJosdkMetrics extends BaseOperatorSource implements Source, 
   }
 
   /**
-   * Records metrics when a reconciliation finishes.
+   * Records metrics when a reconciliation finishes successfully.
    *
    * @param resource The custom resource for which reconciliation finished.
-   * @param retryInfo Information about retries, if any.
    * @param metadata Additional metadata.
    */
   @Override
-  public void reconciliationFinished(
-      HasMetadata resource, RetryInfo retryInfo, Map<String, Object> metadata) {
+  public void reconciliationSucceeded(HasMetadata resource, Map<String, Object> metadata) {
     log.debug("Finished reconciliation for resource {} with metadata {}", resource, metadata);
     String metricsPrefix = getMetricNamePrefix(resource.getClass());
     getCounter(metricsPrefix, RECONCILIATION, FINISHED).inc();
@@ -299,13 +297,15 @@ public class OperatorJosdkMetrics extends BaseOperatorSource implements Source, 
   }
 
   /**
-   * Records metrics when a reconciliation execution finishes.
+   * Records metrics when a reconciliation execution finishes, whether it succeeded or failed.
    *
    * @param resource The custom resource for which reconciliation finished.
+   * @param retryInfo Information about retries, if any.
    * @param metadata Additional metadata.
    */
   @Override
-  public void reconciliationSucceeded(HasMetadata resource, Map<String, Object> metadata) {
+  public void reconciliationFinished(
+      HasMetadata resource, RetryInfo retryInfo, Map<String, Object> metadata) {
     log.debug("Reconciliation execution finished");
     String namespace = resource.getMetadata().getNamespace();
     String metricsPrefix = getMetricNamePrefix(resource.getClass());

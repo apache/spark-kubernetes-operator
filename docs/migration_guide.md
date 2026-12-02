@@ -39,6 +39,16 @@ affect building the project, CI, tests or examples.
   `SparkApplication` and `SparkCluster` resources together. Update the dashboards and alerts which
   use the old names, e.g. `operator_sdk_resourceid_reconciliation_cleanup_total` in Prometheus. To
   get the count of 1.1, add up the counters of both kinds.
+- Since 1.2.0, the `operator_sdk_*_reconciliations_executions_total` and
+  `operator_sdk_*_reconciliations_queue_size_total` metrics, which track the reconciliations in
+  progress, decrease when a reconciliation finishes, whether it succeeds or fails. 0.9 through 1.1
+  decreased them only when a reconciliation succeeded, so they grew by one with every failed
+  reconciliation until the operator restarted. Also,
+  `operator_sdk_sparkapplication_reconciliation_finished_total` and
+  `operator_sdk_sparkcluster_reconciliation_finished_total` count only the successful
+  reconciliations like 0.8 and earlier, while 0.9 through 1.1 counted the failed ones too. To count
+  both, add `operator_sdk_sparkapplication_reconciliation_failed_total` and
+  `operator_sdk_sparkcluster_reconciliation_failed_total` to them respectively.
 
 ## Upgrading from 1.0 to 1.1
 

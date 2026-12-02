@@ -20,6 +20,7 @@
 package org.apache.spark.k8s.operator.metrics.source;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -96,8 +97,8 @@ class OperatorJosdkMetricsTest {
   }
 
   @Test
-  void testReconciliationFinished() {
-    operatorMetrics.reconciliationFinished(buildNamespacedResource(), null, metadata);
+  void testReconciliationSucceeded() {
+    operatorMetrics.reconciliationSucceeded(buildNamespacedResource(), metadata);
     Map<String, Metric> metrics = operatorMetrics.metricRegistry().getMetrics();
     assertEquals(2, metrics.size());
     assertTrue(metrics.containsKey("configmap.default.reconciliation.finished"));
@@ -120,16 +121,54 @@ class OperatorJosdkMetricsTest {
   }
 
   @Test
-  void testReconciliationStartedAndSucceeded() {
+  void testReconciliationStartedAndFinished() {
     operatorMetrics.reconciliationStarted(buildNamespacedResource(), metadata);
     Map<String, Metric> metrics = operatorMetrics.metricRegistry().getMetrics();
     assertEquals(2, metrics.size());
     assertTrue(metrics.containsKey("configmap.test-controller-name.reconciliations.executions"));
     assertTrue(
         metrics.containsKey("configmap.default.test-controller-name.reconciliations.executions"));
-    operatorMetrics.reconciliationSucceeded(buildNamespacedResource(), metadata);
+    operatorMetrics.reconciliationFinished(buildNamespacedResource(), null, metadata);
     assertEquals(3, metrics.size());
     assertTrue(metrics.containsKey("configmap.test-controller-name.reconciliations.queue.size"));
+  }
+
+  @Test
+  void testSucceededReconciliation() {
+    HasMetadata resource = buildNamespacedResource();
+    // The order in which JOSDK calls the callbacks for a successful reconciliation
+    operatorMetrics.reconciliationSubmitted(resource, null, metadata);
+    operatorMetrics.reconciliationStarted(resource, metadata);
+    operatorMetrics.reconciliationSucceeded(resource, metadata);
+    operatorMetrics.reconciliationFinished(resource, null, metadata);
+    Map<String, Metric> metrics = operatorMetrics.metricRegistry().getMetrics();
+    assertEquals(0, getCount("configmap.test-controller-name.reconciliations.executions"));
+    assertEquals(0, getCount("configmap.default.test-controller-name.reconciliations.executions"));
+    assertEquals(0, getCount("configmap.test-controller-name.reconciliations.queue.size"));
+    assertEquals(1, getCount("configmap.reconciliation.finished"));
+    assertEquals(1, getCount("configmap.default.reconciliation.finished"));
+    assertFalse(metrics.containsKey("configmap.reconciliation.failed"));
+    assertFalse(metrics.containsKey("configmap.default.reconciliation.failed"));
+  }
+
+  @Test
+  void testFailedReconciliation() {
+    HasMetadata resource = buildNamespacedResource();
+    // The order in which JOSDK calls the callbacks for a failed reconciliation, since the operator
+    // configures a retry
+    operatorMetrics.reconciliationSubmitted(resource, null, metadata);
+    operatorMetrics.reconciliationStarted(resource, metadata);
+    operatorMetrics.reconciliationFailed(
+        resource, null, new IllegalStateException("Reconciliation failed"), metadata);
+    operatorMetrics.reconciliationFinished(resource, null, metadata);
+    Map<String, Metric> metrics = operatorMetrics.metricRegistry().getMetrics();
+    assertEquals(0, getCount("configmap.test-controller-name.reconciliations.executions"));
+    assertEquals(0, getCount("configmap.default.test-controller-name.reconciliations.executions"));
+    assertEquals(0, getCount("configmap.test-controller-name.reconciliations.queue.size"));
+    assertEquals(1, getCount("configmap.reconciliation.failed"));
+    assertEquals(1, getCount("configmap.default.reconciliation.failed"));
+    assertFalse(metrics.containsKey("configmap.reconciliation.finished"));
+    assertFalse(metrics.containsKey("configmap.default.reconciliation.finished"));
   }
 
   @Test
@@ -205,6 +244,10 @@ class OperatorJosdkMetricsTest {
     public T execute() throws Exception {
       throw new NoSuchFieldException("Foo exception");
     }
+  }
+
+  private long getCount(String name) {
+    return ((Counter) operatorMetrics.metricRegistry().getMetrics().get(name)).getCount();
   }
 
   private HasMetadata buildNamespacedResource() {
