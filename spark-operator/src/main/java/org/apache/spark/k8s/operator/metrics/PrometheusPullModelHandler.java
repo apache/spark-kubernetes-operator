@@ -238,16 +238,20 @@ public class PrometheusPullModelHandler extends PrometheusServlet implements Htt
    * @return A formatted string for the histogram, or null if the histogram is invalid.
    */
   protected String formatHistogram(String name, Histogram histogram) {
-    if (histogram != null && histogram.getSnapshot() != null) {
+    if (histogram == null) {
+      return null;
+    }
+    Snapshot snap = histogram.getSnapshot();
+    if (snap != null) {
       String baseName = sanitize(name);
-      Snapshot snap = histogram.getSnapshot();
       long count = histogram.getCount();
-      boolean isNanosHistogram = baseName.contains("nanos");
-      if (isNanosHistogram) {
+      // A NanosHistogram records nanoseconds whatever its name is, so its name is kept.
+      boolean isNanosByName = !(histogram instanceof NanosHistogram) && baseName.contains("nanos");
+      boolean isNanos = histogram instanceof NanosHistogram || isNanosByName;
+      if (isNanosByName) {
         baseName = nanosMetricsNameToSeconds(baseName);
       }
-      DoubleUnaryOperator toUnit =
-          isNanosHistogram ? this::nanosToSeconds : DoubleUnaryOperator.identity();
+      DoubleUnaryOperator toUnit = isNanos ? this::nanosToSeconds : DoubleUnaryOperator.identity();
       // The sum is exported only if it is tracked, see SummingHistogram.
       String sum = "";
       if (histogram instanceof SummingHistogram summingHistogram) {
