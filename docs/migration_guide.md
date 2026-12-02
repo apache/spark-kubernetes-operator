@@ -26,6 +26,24 @@ several releases, read every section in between.
 New features which are disabled by default are not listed, and neither are changes which only
 affect building the project, CI, tests or examples.
 
+## Upgrading from 1.1 to 1.2
+
+### Operator
+
+- Since 1.2.0, the histograms of the `operator.sdk` metrics source, which time the controller
+  executions, i.e. the reconciliations and cleanups, record nanoseconds. 1.1 cut the durations
+  down to whole seconds, so an execution under one second, which most are, was recorded as `0`,
+  and the quantiles and `_sum` of these histograms were mostly `0`. The default text-based
+  Prometheus format exports them in seconds under the same names as before, e.g.
+  `operator_sdk_sparkapplication_sparkappreconciler_reconcile_resource`, so only their values
+  change. The exception is a namespace containing `nanos`, e.g. `team-nanos`, whose histograms
+  1.1 also divided by 1e9 and renamed by replacing `_nanos` with `_seconds`, e.g. to
+  `team_seconds`. Their names are no longer rewritten and their values are no longer divided by
+  1e9, so they grow by about 1e9x. Spark's `PrometheusServlet`, which exports them with
+  `spark.kubernetes.operator.metrics.prometheusTextBasedFormatEnabled=false`, reports their values
+  in nanoseconds instead of whole seconds, so they also grow by about 1e9x. Update the queries and
+  dashboards accordingly.
+
 ## Upgrading from 1.0 to 1.1
 
 ### Kubernetes and CRDs
@@ -128,17 +146,6 @@ affect building the project, CI, tests or examples.
   `0.5` and `0.999` quantiles of the `operator_sdk_*` histograms are the median and the 99.9th
   percentile instead of the mean and the 99th percentile. A histogram or timer of a custom metrics
   source has no `_sum` unless it is a `SummingHistogram` or a `SummingTimer`.
-- Since 1.1.0, the histograms of the `operator.sdk` metrics source, which time the controller
-  executions, i.e. the reconciliations and cleanups, record nanoseconds. 1.0 cut the durations
-  down to whole seconds, so an execution under one second, which most are, was recorded as `0`,
-  and the quantiles and `_sum` of these histograms were mostly `0`. The default text-based
-  Prometheus format still exports them in seconds and under the same names, e.g.
-  `operator_sdk_sparkapplication_sparkappreconciler_reconcile_resource`, so only their values
-  change, except that a namespace containing `nanos`, e.g. `team-nanos`, is no longer renamed to
-  `team_seconds` in their names. However, Spark's `PrometheusServlet`, which exports them with
-  `spark.kubernetes.operator.metrics.prometheusTextBasedFormatEnabled=false`, and the other Spark
-  sinks, e.g. JMX, Console or CSV, report their values in nanoseconds instead of seconds. Update
-  the queries and dashboards using these sinks accordingly.
 - Since 1.1.0, a Boolean configuration property accepts `true` or `false` in any case, ignoring
   surrounding whitespace, like Apache Spark. Any other value, e.g. `0`, `1`, `yes` or `off`, is
   ignored, and the default value is used. 1.0 ignored a value like `False` or `TRUE` and used the

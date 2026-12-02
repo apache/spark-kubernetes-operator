@@ -25,7 +25,6 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.time.Duration;
 import java.util.Map;
 import java.util.Properties;
 
@@ -62,13 +61,18 @@ class OperatorJosdkMetricsTest {
           "test-controller-name");
   private static final String controllerName = "test-controller";
 
-  private ManualClock clock;
+  // The durations of the executions, not in whole milliseconds, so that a duration measured with
+  // getTimeMillis() instead of nanoTime() is caught.
+  private static final long SUCCESS_NANOS = 10_000_123L;
+  private static final long FAILURE_NANOS = 5_000_456L;
+
+  private NanosClock clock;
   private OperatorJosdkMetrics operatorMetrics;
 
   @BeforeEach
   void setup() {
     // Not at 0, so that a duration which ignores the start time is caught.
-    clock = new ManualClock(1000);
+    clock = new NanosClock(1_000_000_000L);
     operatorMetrics = new OperatorJosdkMetrics(clock);
   }
 
@@ -78,12 +82,11 @@ class OperatorJosdkMetricsTest {
     operatorMetrics.timeControllerExecution(successExecution);
     Map<String, Metric> metrics = operatorMetrics.metricRegistry().getMetrics();
     assertEquals(4, metrics.size());
-    // The execution took 10 ms, which is recorded with sub-second precision in nanoseconds.
-    long durationNanos = Duration.ofMillis(10).toNanos();
+    // The execution took about 10 ms, which is recorded with sub-second precision in nanoseconds.
     assertEquals(
-        durationNanos, recordedNanos(metrics, "sparkapplication.test-controller.reconcile.both"));
+        SUCCESS_NANOS, recordedNanos(metrics, "sparkapplication.test-controller.reconcile.both"));
     assertEquals(
-        durationNanos,
+        SUCCESS_NANOS,
         recordedNanos(metrics, "sparkapplication.testns.test-controller.reconcile.both"));
     assertTrue(metrics.containsKey("sparkapplication.test-controller.reconcile.success.both"));
     assertTrue(
@@ -96,21 +99,52 @@ class OperatorJosdkMetricsTest {
             () -> operatorMetrics.timeControllerExecution(failedExecution));
     assertEquals("Foo exception", e.getMessage());
     assertEquals(8, metrics.size());
-    long failureNanos = Duration.ofMillis(5).toNanos();
     assertEquals(
-        failureNanos,
+        FAILURE_NANOS,
         recordedNanos(metrics, "sparkapplication.test-controller.reconcile.failure"));
     assertTrue(
         metrics.containsKey(
             "sparkapplication.test-controller.reconcile.failure.exception"
                 + ".nosuchfieldexception"));
     assertEquals(
-        failureNanos,
+        FAILURE_NANOS,
         recordedNanos(metrics, "sparkapplication.testns.test-controller.reconcile.failure"));
     assertTrue(
         metrics.containsKey(
             "sparkapplication.testns.test-controller.reconcile.failure."
                 + "exception.nosuchfieldexception"));
+  }
+
+  @Test
+  void testTimeControllerExecutionWithFailingSuccessTypeName() {
+    TestingExecutionBase<SparkApplication> execution =
+        new TestingExecutionBase<>() {
+          @Override
+          public String successTypeName(Object o) {
+            throw new IllegalStateException("No success type");
+          }
+        };
+    Exception e =
+        assertThrows(
+            IllegalStateException.class, () -> operatorMetrics.timeControllerExecution(execution));
+    assertEquals("No success type", e.getMessage());
+    // Recorded once as a failure, and not as a success.
+    Map<String, Metric> metrics = operatorMetrics.metricRegistry().getMetrics();
+    assertEquals(4, metrics.size(), metrics.keySet().toString());
+    assertEquals(
+        SUCCESS_NANOS,
+        recordedNanos(metrics, "sparkapplication.test-controller.reconcile.failure"));
+    assertEquals(
+        SUCCESS_NANOS,
+        recordedNanos(metrics, "sparkapplication.testns.test-controller.reconcile.failure"));
+    assertTrue(
+        metrics.containsKey(
+            "sparkapplication.test-controller.reconcile.failure.exception"
+                + ".illegalstateexception"));
+    assertTrue(
+        metrics.containsKey(
+            "sparkapplication.testns.test-controller.reconcile.failure.exception"
+                + ".illegalstateexception"));
   }
 
   @Test
@@ -130,9 +164,9 @@ class OperatorJosdkMetricsTest {
           "operator_sdk_sparkapplication_team_nanos_test_controller_reconcile_both"
         }) {
       assertTrue(output.contains("# TYPE " + baseName + " summary\n"), output);
-      assertTrue(output.contains(baseName + "{quantile=\"0.5\"} 0.01\n"), output);
+      assertTrue(output.contains(baseName + "{quantile=\"0.5\"} 0.010000123\n"), output);
       assertTrue(output.contains(baseName + "_count 1\n"), output);
-      assertTrue(output.contains(baseName + "_sum 0.01\n"), output);
+      assertTrue(output.contains(baseName + "_sum 0.010000123\n"), output);
     }
     assertFalse(output.contains("team_seconds"), output);
   }
@@ -173,6 +207,25 @@ class OperatorJosdkMetricsTest {
     return assertInstanceOf(NanosHistogram.class, metrics.get(name)).getSum();
   }
 
+  /** A ManualClock whose nanoTime() advances independently of getTimeMillis(). */
+  private static final class NanosClock extends ManualClock {
+    private long nanos;
+
+    NanosClock(long nanos) {
+      super(0);
+      this.nanos = nanos;
+    }
+
+    void advanceNanos(long nanosToAdd) {
+      nanos += nanosToAdd;
+    }
+
+    @Override
+    public long nanoTime() {
+      return nanos;
+    }
+  }
+
   private static final class TestingPrometheusPullModelHandler
       extends PrometheusPullModelHandler {
     TestingPrometheusPullModelHandler(MetricRegistry registry) {
@@ -184,7 +237,7 @@ class OperatorJosdkMetricsTest {
     }
   }
 
-  private final class TestingExecutionBase<T> implements Metrics.ControllerExecution<T> {
+  private class TestingExecutionBase<T> implements Metrics.ControllerExecution<T> {
     private final ResourceID executionResourceId;
 
     TestingExecutionBase() {
@@ -222,7 +275,7 @@ class OperatorJosdkMetricsTest {
 
     @Override
     public T execute() {
-      clock.advance(10);
+      clock.advanceNanos(SUCCESS_NANOS);
       return null;
     }
   }
@@ -255,7 +308,7 @@ class OperatorJosdkMetricsTest {
 
     @Override
     public T execute() throws Exception {
-      clock.advance(5);
+      clock.advanceNanos(FAILURE_NANOS);
       throw new NoSuchFieldException("Foo exception");
     }
   }

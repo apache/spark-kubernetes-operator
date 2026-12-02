@@ -166,8 +166,11 @@ public class OperatorJosdkMetrics extends BaseOperatorSource implements Source, 
 
     final long startTime = clock.nanoTime();
     final T result;
+    final String successType;
     try {
       result = execution.execute();
+      // Inside the try, so that an exception from it is recorded as a failure.
+      successType = execution.successTypeName(result);
     } catch (Exception e) {
       final long durationNanos = clock.nanoTime() - startTime;
       log.error(
@@ -192,7 +195,6 @@ public class OperatorJosdkMetrics extends BaseOperatorSource implements Source, 
       throw e;
     }
     final long durationNanos = clock.nanoTime() - startTime;
-    final String successType = execution.successTypeName(result);
     if (resourceClass.isPresent()) {
       String metricsPrefix = getMetricNamePrefix(resourceClass.get());
       recordDuration(metricsPrefix, namespaceOptional, durationNanos, name, execName, successType);

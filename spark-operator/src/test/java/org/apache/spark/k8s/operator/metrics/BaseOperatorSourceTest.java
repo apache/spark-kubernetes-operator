@@ -21,6 +21,7 @@ package org.apache.spark.k8s.operator.metrics;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.codahale.metrics.Histogram;
 import com.codahale.metrics.MetricRegistry;
@@ -45,9 +46,30 @@ class BaseOperatorSourceTest {
     MetricRegistry registry = new MetricRegistry();
     BaseOperatorSource source = new BaseOperatorSource(registry);
 
-    Histogram histogram = source.getNanosHistogram("Foo", "Bar");
+    NanosHistogram histogram = source.getNanosHistogram("Foo", "Bar");
     assertEquals(NanosHistogram.class, histogram.getClass());
     assertSame(histogram, source.getNanosHistogram("Foo", "Bar"));
     assertSame(histogram, registry.getHistograms().get("foo.bar"));
+  }
+
+  @Test
+  void testGetHistogramOfAnotherClassFails() {
+    // The class of a histogram decides its unit at export, so the existing one of another class is
+    // not returned.
+    BaseOperatorSource source = new BaseOperatorSource(new MetricRegistry());
+    source.getHistogram("Foo", "Bar");
+    assertThrows(IllegalArgumentException.class, () -> source.getNanosHistogram("Foo", "Bar"));
+    source.getNanosHistogram("Foo", "Baz");
+    assertThrows(IllegalArgumentException.class, () -> source.getHistogram("Foo", "Baz"));
+  }
+
+  @Test
+  void testGetHistogramOfAnotherClassInRegistryFails() {
+    MetricRegistry registry = new MetricRegistry();
+    registry.histogram("foo.bar", SummingHistogram::new);
+    registry.histogram("foo.baz", NanosHistogram::new);
+    BaseOperatorSource source = new BaseOperatorSource(registry);
+    assertThrows(IllegalArgumentException.class, () -> source.getNanosHistogram("Foo", "Bar"));
+    assertThrows(IllegalArgumentException.class, () -> source.getHistogram("Foo", "Baz"));
   }
 }

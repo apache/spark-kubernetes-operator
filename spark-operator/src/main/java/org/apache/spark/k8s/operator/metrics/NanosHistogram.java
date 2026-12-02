@@ -23,8 +23,9 @@ package org.apache.spark.k8s.operator.metrics;
  * A {@link SummingHistogram} of durations in nanoseconds.
  *
  * <p>With the default text-based format, {@link PrometheusPullModelHandler} exports its values in
- * seconds and keeps its name, unlike a histogram whose name contains {@code nanos}. Unlike a {@link
- * SummingTimer}, it has no {@link com.codahale.metrics.Meter}, so it is exported without the rates
- * of a timer.
+ * seconds and keeps its name, unlike a histogram whose name contains {@code nanos}. So its name
+ * should not contain the unit, e.g. {@code latency.nanos}, which would be exported as it is with
+ * the values in seconds. Unlike a {@link SummingTimer}, it has no {@link
+ * com.codahale.metrics.Meter}, so it is exported without the rates of a timer.
  */
 public class NanosHistogram extends SummingHistogram {}
