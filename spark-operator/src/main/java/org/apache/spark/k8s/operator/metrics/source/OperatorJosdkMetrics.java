@@ -266,11 +266,15 @@ public class OperatorJosdkMetrics extends BaseOperatorSource implements Source, 
   @Override
   public void cleanupDone(ResourceID resourceID, Map<String, Object> metadata) {
     log.debug("Cleanup Done for resource {} with metadata {}", resourceID, metadata);
-    String metricsPrefix = getMetricNamePrefix(resourceID.getClass());
-    getCounter(metricsPrefix, RECONCILIATION, CLEANUP).inc();
-    resourceID
-        .getNamespace()
-        .ifPresent(ns -> getCounter(metricsPrefix, ns, RECONCILIATION, CLEANUP).inc());
+    final Optional<Class<? extends BaseResource<?, ?, ?, ?, ?>>> resourceClass =
+        getResourceClass(metadata);
+    if (resourceClass.isPresent()) {
+      String metricsPrefix = getMetricNamePrefix(resourceClass.get());
+      getCounter(metricsPrefix, RECONCILIATION, CLEANUP).inc();
+      resourceID
+          .getNamespace()
+          .ifPresent(ns -> getCounter(metricsPrefix, ns, RECONCILIATION, CLEANUP).inc());
+    }
   }
 
   /**

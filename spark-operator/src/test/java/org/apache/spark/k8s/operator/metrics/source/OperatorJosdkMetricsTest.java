@@ -108,6 +108,18 @@ class OperatorJosdkMetricsTest {
   }
 
   @Test
+  void testCleanupDone() {
+    operatorMetrics.cleanupDone(resourceId, metadata);
+    Map<String, Metric> metrics = operatorMetrics.metricRegistry().getMetrics();
+    assertEquals(2, metrics.size());
+    assertTrue(metrics.containsKey("sparkapplication.reconciliation.cleanup"));
+    assertTrue(metrics.containsKey("sparkapplication.testns.reconciliation.cleanup"));
+    assertEquals(1, ((Counter) metrics.get("sparkapplication.reconciliation.cleanup")).getCount());
+    assertEquals(
+        1, ((Counter) metrics.get("sparkapplication.testns.reconciliation.cleanup")).getCount());
+  }
+
+  @Test
   void testReconciliationStartedAndSucceeded() {
     operatorMetrics.reconciliationStarted(buildNamespacedResource(), metadata);
     Map<String, Metric> metrics = operatorMetrics.metricRegistry().getMetrics();
