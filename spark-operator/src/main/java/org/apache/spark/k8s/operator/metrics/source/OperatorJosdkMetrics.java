@@ -253,7 +253,8 @@ public class OperatorJosdkMetrics extends BaseOperatorSource implements Source, 
     log.debug("Finished reconciliation for resource {} with metadata {}", resource, metadata);
     String metricsPrefix = getMetricNamePrefix(resource.getClass());
     getCounter(metricsPrefix, RECONCILIATION, FINISHED).inc();
-    getCounter(metricsPrefix, resource.getMetadata().getNamespace(), RECONCILIATION, FINISHED);
+    getCounter(metricsPrefix, resource.getMetadata().getNamespace(), RECONCILIATION, FINISHED)
+        .inc();
   }
 
   /**

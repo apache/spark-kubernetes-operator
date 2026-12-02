@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Map;
 
+import com.codahale.metrics.Counter;
 import com.codahale.metrics.Metric;
 import io.fabric8.kubernetes.api.model.ConfigMap;
 import io.fabric8.kubernetes.api.model.HasMetadata;
@@ -101,6 +102,9 @@ class OperatorJosdkMetricsTest {
     assertEquals(2, metrics.size());
     assertTrue(metrics.containsKey("configmap.default.reconciliation.finished"));
     assertTrue(metrics.containsKey("configmap.reconciliation.finished"));
+    assertEquals(
+        1, ((Counter) metrics.get("configmap.default.reconciliation.finished")).getCount());
+    assertEquals(1, ((Counter) metrics.get("configmap.reconciliation.finished")).getCount());
   }
 
   @Test
