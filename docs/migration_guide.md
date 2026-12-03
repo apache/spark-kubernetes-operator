@@ -26,6 +26,20 @@ several releases, read every section in between.
 New features which are disabled by default are not listed, and neither are changes which only
 affect building the project, CI, tests or examples.
 
+## Upgrading from 1.1 to 1.2
+
+### Operator
+
+- Since 1.2.0, the `reconciliation.cleanup` counters of the Java Operator SDK metrics are named
+  after the kind of the custom resource like the other `operator.sdk` metrics, e.g.
+  `operator.sdk.sparkapplication.reconciliation.cleanup` and
+  `operator.sdk.sparkcluster.<namespace>.reconciliation.cleanup`. 1.1 named them
+  `operator.sdk.resourceid.reconciliation.cleanup` and
+  `operator.sdk.resourceid.<namespace>.reconciliation.cleanup`, and counted the cleanups of
+  `SparkApplication` and `SparkCluster` resources together. Update the dashboards and alerts which
+  use the old names, e.g. `operator_sdk_resourceid_reconciliation_cleanup_total` in Prometheus. To
+  get the count of 1.1, add up the counters of both kinds.
+
 ## Upgrading from 1.0 to 1.1
 
 ### Kubernetes and CRDs
