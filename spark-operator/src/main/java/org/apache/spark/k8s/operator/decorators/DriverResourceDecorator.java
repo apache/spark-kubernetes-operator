@@ -24,6 +24,7 @@ import static org.apache.spark.k8s.operator.Constants.LABEL_SPARK_ROLE_NAME;
 import static org.apache.spark.k8s.operator.Constants.LABEL_SPARK_VERSION_NAME;
 import static org.apache.spark.k8s.operator.utils.ModelUtils.buildOwnerReferenceTo;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -115,13 +116,28 @@ public class DriverResourceDecorator implements ResourceDecorator {
           new ObjectMetaBuilder(resource.getMetadata())
               .addToOwnerReferences(buildOwnerReferenceTo(driverPod));
       if (driverPodLabels != null) {
+        Map<String, String> mergedLabels =
+            resourceLabels != null ? new HashMap<>(resourceLabels) : new HashMap<>();
         driverPodLabels.forEach(
             (key, value) -> {
-              boolean resourceSetsKey = resourceLabels != null && resourceLabels.containsKey(key);
-              if (isManagedLabel(key) || !resourceSetsKey) {
-                builder.addToLabels(key, value);
+              if (isManagedLabel(key)) {
+                String existingValue = mergedLabels.get(key);
+                if (existingValue != null && !value.equals(existingValue)) {
+                  log.warn(
+                      "Discarding label '{}={}' set on {} '{}' because it is a managed label;"
+                          + " keeping driver pod value '{}'",
+                      key,
+                      existingValue,
+                      resource.getKind(),
+                      resource.getMetadata().getName(),
+                      value);
+                }
+                mergedLabels.put(key, value);
+              } else {
+                mergedLabels.putIfAbsent(key, value);
               }
             });
+        builder.withLabels(mergedLabels);
       }
       resource.setMetadata(builder.build());
     }

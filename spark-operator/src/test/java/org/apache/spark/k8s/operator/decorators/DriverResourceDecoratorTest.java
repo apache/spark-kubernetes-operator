@@ -55,7 +55,7 @@ class DriverResourceDecoratorTest {
         .addToLabels(LABEL_SPARK_APP_SELECTOR, "spark-app-selector-1")
         .addToLabels(LABEL_SPARK_VERSION_NAME, "4.2.0")
         .addToLabels(LABEL_SPARK_APP_NAME, "app1-name")
-        .addToLabels("driver-only-label", "driver-value")   // neutral driver only label
+        .addToLabels("driver-only-label", "driver-value") // neutral driver only label
         .addToLabels("overlapping-label", "driver-value")
         .endMetadata()
         .build();
@@ -74,8 +74,7 @@ class DriverResourceDecoratorTest {
   /**
    * Driver-pod labels whose key is absent on the resource are propagated onto the resource
    * (including a neutral driver-only label), a label the resource sets itself wins on a key
-   * collision, and a neutral label only the resource sets is
-   * kept.
+   * collision, and a neutral label only the resource sets is kept.
    */
   @Test
   void driverLabelsPropagatedAndResourceLabelWinsOnCollision() {
@@ -107,7 +106,7 @@ class DriverResourceDecoratorTest {
   void resourceWithoutLabelsInheritsDriverPodLabels() {
     Service service = service(Map.of());
     // service(...) calls addToLabels(Map.of()), which leaves an empty (non-null) label map, so
-    // null it out here to exercise the null-labels path. Keep this line.
+    // null it out here to exercise the null-labels path.
     service.getMetadata().setLabels(null);
 
     new DriverResourceDecorator(driverPod()).decorate(service);
