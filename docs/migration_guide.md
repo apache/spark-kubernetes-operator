@@ -50,6 +50,19 @@ affect building the project, CI, tests or examples.
   both, add `operator_sdk_sparkapplication_reconciliation_failed_total` and
   `operator_sdk_sparkcluster_reconciliation_failed_total` to them respectively.
 
+### SparkApplication
+
+- Since 1.2.0, the `Ingress`, `HTTPRoute` and `GRPCRoute` of `spec.driverServiceIngressList`,
+  `spec.driverHttpRouteList` and `spec.driverGrpcRouteList` are created in the namespace of the
+  application like their Services, ignoring `ingressMetadata.namespace`,
+  `httpRouteMetadata.namespace` and `grpcRouteMetadata.namespace`. 1.1 created them in the given
+  namespace, where they did not work, since their default rule referred to a Service of the same
+  name in that namespace, and Kubernetes treats an owner reference to the driver pod in another
+  namespace as absent, so they were subject to garbage collection. Likewise, their Services are
+  created in the namespace of the application even if the driver pod template sets another one,
+  and so are the resources which the feature steps of `spark.kubernetes.driver.pod.featureSteps`
+  return with another namespace. There is no way to restore the previous behavior.
+
 ## Upgrading from 1.0 to 1.1
 
 ### Kubernetes and CRDs
