@@ -44,13 +44,24 @@ running multiple operator instances on the same cluster. Install each operator i
 namespace, because its service account may have permissions in that namespace, such as on the
 ConfigMaps for the dynamic configuration.
 
-To remove a user from an operator instance, treat the user as a holder of its service account.
-Besides revoking the user's RBAC, delete the user's `SparkApplication` and `SparkCluster` resources
-and the pods that their applications created, and rotate the secrets that the user could read.
-Then, replace the operator pods, for example, with `kubectl rollout restart`, which invalidates the
-service account tokens bound to the old pods. When the operator has cluster-wide permissions, also
-review the audit logs for the requests made with the operator's service account from outside the
-operator pods.
+To remove a user from an operator instance, treat the user as a holder of its service account, and
+follow these steps in order:
+
+1. Revoke the user's RBAC, and delete the user's `SparkApplication` and `SparkCluster` resources and
+   the pods that their applications created.
+2. Delete the operator's service account. This invalidates all of its tokens, including the tokens
+   bound to the operator pods and to any pod that the user started with it, and stops new pods from
+   using it.
+3. While the service account is deleted, delete any pod or StatefulSet in the operator's namespace
+   that runs as the operator's service account but is not part of the operator's deployment, and
+   restore the operator's ConfigMaps, which the new operator pods load.
+4. Recreate the service account, for example, with `helm upgrade`, and replace the operator pods,
+   for example, with `kubectl rollout restart`.
+5. Review the audit logs for the requests made with the operator's service account from outside the
+   operator pods, and revert them. For example, the user could start pods with any service account
+   in the namespaces where the operator can create pods.
+6. Rotate the secrets that the user could read, including every Secret in the namespaces where the
+   operator can create pods, because a pod can mount any Secret of its namespace.
 
 ## Pod Security Admission
 
