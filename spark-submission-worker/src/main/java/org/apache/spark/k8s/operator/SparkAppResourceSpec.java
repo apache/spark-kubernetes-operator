@@ -41,7 +41,6 @@ import org.apache.spark.k8s.operator.spec.DriverServiceIngressSpec;
 import org.apache.spark.k8s.operator.utils.ConfigMapSpecUtils;
 import org.apache.spark.k8s.operator.utils.DriverGatewayRouteUtils;
 import org.apache.spark.k8s.operator.utils.DriverServiceIngressUtils;
-import org.apache.spark.k8s.operator.utils.StringUtils;
 
 /**
  * Resembles resources that would be directly launched by operator. Based on resolved
@@ -104,21 +103,10 @@ public class SparkAppResourceSpec {
     this.driverResources.addAll(configureDriverServerIngress(sparkPod, driverServiceIngressList));
     this.driverResources.addAll(configureDriverHttpRoutes(sparkPod, driverHttpRouteList));
     this.driverResources.addAll(configureDriverGrpcRoutes(sparkPod, driverGrpcRouteList));
-    this.driverPreResources.forEach(r -> setNamespaceIfMissing(r, namespace));
-    this.driverResources.forEach(r -> setNamespaceIfMissing(r, namespace));
-  }
-
-  /**
-   * Sets the namespace for a given resource if it's not already set.
-   *
-   * @param resource The resource to set the namespace for.
-   * @param namespace The namespace to set.
-   */
-  private void setNamespaceIfMissing(HasMetadata resource, String namespace) {
-    if (StringUtils.isNotEmpty(resource.getMetadata().getNamespace())) {
-      return;
-    }
-    resource.getMetadata().setNamespace(namespace);
+    // An owner reference to the driver pod and a Service referred to by name, e.g. by the default
+    // backend of an Ingress or a route, resolve in the namespace of the referring resource.
+    this.driverPreResources.forEach(r -> r.getMetadata().setNamespace(namespace));
+    this.driverResources.forEach(r -> r.getMetadata().setNamespace(namespace));
   }
 
   /**
