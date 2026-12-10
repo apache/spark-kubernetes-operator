@@ -233,10 +233,12 @@ containing the exporter jar at `/opt/jmx_exporter/jmx_prometheus_javaagent.jar`;
 `apache/spark` image does not include it.
 
 The example mounts the exporter rules and attaches the agent through `SPARK_DAEMON_JAVA_OPTS`.
-The operator sets `SPARK_WORKER_OPTS` itself, so a value there would be overwritten. It also sets
-`spark.metrics.conf.worker.sink.jmx.class` to `org.apache.spark.metrics.sink.JmxSink` in `sparkConf` to
-register Spark worker metrics as MBeans. Without this sink, the example exporter emits no Spark
-worker metrics.
+Do not set `SPARK_WORKER_OPTS` as an env entry in the worker container's pod template: the
+operator appends its own `SPARK_WORKER_OPTS` entry, and server-side apply rejects the duplicate
+env name, so the worker StatefulSet apply fails. The example also sets
+`spark.metrics.conf.worker.sink.jmx.class` to `org.apache.spark.metrics.sink.JmxSink` in
+`sparkConf` to register Spark worker metrics as MBeans. Without this sink, the example exporter
+emits no Spark worker metrics.
 See also the [JmxSink configuration](spark_custom_resources.md) using `metrics.properties`.
 
 Set `workerSpec.networkPolicy.metricsPort` to the exporter port and list the scraper's peers under

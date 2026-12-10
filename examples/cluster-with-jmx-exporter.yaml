@@ -50,7 +50,10 @@ spec:
           containers:
           - name: worker
             # Requires a custom image that has jmx_prometheus_javaagent pre-baked at this path
-            # (the stock apache/spark image does not include it).
+            # (the stock apache/spark image does not include it). Use version 0.20.0 or newer:
+            # older releases only know whitelistObjectNames and silently ignore the
+            # includeObjectNames key below, so the object-name filter is not applied and every
+            # MBean is queried on each scrape.
             env:
             - name: SPARK_DAEMON_JAVA_OPTS
               value: "-javaagent:/opt/jmx_exporter/jmx_prometheus_javaagent.jar=9404:/etc/metrics/jmx-exporter-config.yaml"
