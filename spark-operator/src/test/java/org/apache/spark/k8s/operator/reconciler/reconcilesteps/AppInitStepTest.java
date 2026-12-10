@@ -201,16 +201,23 @@ class AppInitStepTest {
         createdPod.getKind(), createCM.getMetadata().getOwnerReferences().get(0).getKind());
   }
 
-  @Test
-  void createdPreResourcesPatchedWithOwnerReferencesToDriver() {
+  /**
+   * Wires the mocks shared by the pre-resource/serverSideApply tests, reconciles, and returns the
+   * exact pre-resource instance handed to {@code resourceList(...).forceConflicts()}. Since
+   * {@code DriverResourceDecorator.decorate(...)} mutates that same instance in place before the
+   * applicable chain runs, asserting on the returned object proves decoration already happened by
+   * the time server-side apply is invoked.
+   */
+  @SuppressWarnings({"unchecked", "rawtypes"})
+  private ConfigMap reconcileAndCaptureAppliedPreResource(
+      ConfigMap preResourceSpec, Pod createdPod) {
     AppInitStep appInitStep = new AppInitStep();
     SparkAppContext mocksparkAppContext = mock(SparkAppContext.class);
     SparkAppStatusRecorder recorder = mock(SparkAppStatusRecorder.class);
     SparkApplication application = new SparkApplication();
     application.setMetadata(applicationMetadata);
     when(mocksparkAppContext.getResource()).thenReturn(application);
-    when(mocksparkAppContext.getDriverPreResourcesSpec())
-        .thenReturn(List.of(preResourceConfigMapSpec));
+    when(mocksparkAppContext.getDriverPreResourcesSpec()).thenReturn(List.of(preResourceSpec));
     when(mocksparkAppContext.getDriverPodSpec()).thenReturn(driverPodSpec);
     when(mocksparkAppContext.getDriverResourcesSpec()).thenReturn(List.of());
     when(recorder.appendNewStateAndPersist(any(), any())).thenReturn(true);
@@ -220,15 +227,13 @@ class AppInitStepTest {
     when(mocksparkAppContext.getClient()).thenReturn(mockClient);
 
     ConfigMap createdConfigMap =
-        new ConfigMapBuilder(preResourceConfigMapSpec)
+        new ConfigMapBuilder(preResourceSpec)
             .editOrNewMetadata()
             .withManagedFields(
                 new ManagedFieldsEntry(
                     "v1", "FieldsV1", new FieldsV1(), "foo", "foo", "foo", "foo"))
             .endMetadata()
             .build();
-    Pod createdPod =
-        new PodBuilder(driverPodSpec).editOrNewMetadata().withUid("foobar").endMetadata().build();
 
     NamespaceableResource<ConfigMap> mockCreatedNamespaceableResource =
         mock(NamespaceableResource.class);
@@ -236,8 +241,7 @@ class AppInitStepTest {
     NamespaceableResource<Pod> mockCreatedPod = mock(NamespaceableResource.class);
     when(mockCreatedPod.get()).thenReturn(createdPod);
 
-    when(mockClient.resource(preResourceConfigMapSpec))
-        .thenReturn(mockCreatedNamespaceableResource);
+    when(mockClient.resource(preResourceSpec)).thenReturn(mockCreatedNamespaceableResource);
     when(mockClient.resource(driverPodSpec)).thenReturn(mockCreatedPod);
 
     ServerSideApplicable mockServerSideApplicable = mock(ServerSideApplicable.class);
@@ -249,10 +253,22 @@ class AppInitStepTest {
     ReconcileProgress reconcileProgress = appInitStep.reconcile(mocksparkAppContext, recorder);
 
     Assertions.assertEquals(ReconcileProgress.completeAndDefaultRequeue(), reconcileProgress);
+    // The pre-resource is applied through forceConflicts().serverSideApply(), not a plain create.
+    verify(mockServerSideApplicable).serverSideApply();
     ArgumentCaptor<List<ConfigMap>> argument = ArgumentCaptor.forClass(List.class);
     verify(mockClient).resourceList(argument.capture());
     Assertions.assertEquals(1, argument.getValue().size());
-    ConfigMap decoratedConfigMap = argument.getValue().get(0);
+    return argument.getValue().get(0);
+  }
+
+  @Test
+  void createdPreResourcesPatchedWithOwnerReferencesToDriver() {
+    Pod createdPod =
+        new PodBuilder(driverPodSpec).editOrNewMetadata().withUid("foobar").endMetadata().build();
+
+    ConfigMap decoratedConfigMap =
+        reconcileAndCaptureAppliedPreResource(preResourceConfigMapSpec, createdPod);
+
     Assertions.assertEquals(1, decoratedConfigMap.getMetadata().getOwnerReferences().size());
     Assertions.assertEquals(
         createdPod.getMetadata().getName(),
@@ -264,6 +280,38 @@ class AppInitStepTest {
         createdPod.getKind(),
         decoratedConfigMap.getMetadata().getOwnerReferences().get(0).getKind());
     Assertions.assertTrue(decoratedConfigMap.getMetadata().getManagedFields().isEmpty());
+  }
+
+  @Test
+  void preResourceCollidingLabelsAreResolvedBeforeServerSideApply() {
+    // On a label collision the pre-resource handed to serverSideApply must already carry the
+    // resolved value, since forceConflicts would otherwise push the raw pre-resource value over
+    // the driver's. The precedence rules themselves (managed vs. non-managed) are covered by
+    // DriverResourceDecoratorTest; this only confirms decorate() runs before serverSideApply().
+    ConfigMap collidingPreResource =
+        new ConfigMapBuilder()
+            .withNewMetadata()
+            .withName("pre-configmap")
+            .withNamespace("default")
+            .addToLabels("spark.operator/submission-id", "rogue-sub")
+            .endMetadata()
+            .withData(Map.of("foo1", "bar1"))
+            .build();
+    Pod createdPod =
+        new PodBuilder(driverPodSpec)
+            .editOrNewMetadata()
+            .withUid("driver-uid")
+            .addToLabels("spark.operator/submission-id", "sub-1")
+            .endMetadata()
+            .build();
+
+    ConfigMap appliedConfigMap =
+        reconcileAndCaptureAppliedPreResource(collidingPreResource, createdPod);
+
+    // The managed label already carries the driver-pod value, proving decorate() ran before this
+    // object was handed to forceConflicts().serverSideApply(), not after.
+    Assertions.assertEquals(
+        "sub-1", appliedConfigMap.getMetadata().getLabels().get("spark.operator/submission-id"));
   }
 
   @Test

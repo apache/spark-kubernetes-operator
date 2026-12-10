@@ -32,6 +32,9 @@ public final class Constants {
   /** The API version for Spark K8s Operator CRD resources. */
   public static final String API_VERSION = "v1";
 
+  /** The shared prefix for all operator-defined labels. */
+  public static final String LABEL_SPARK_OPERATOR_PREFIX = "spark.operator/";
+
   /** The label for the Spark Application name. */
   public static final String LABEL_SPARK_APPLICATION_NAME = "spark.operator/spark-app-name";
 
