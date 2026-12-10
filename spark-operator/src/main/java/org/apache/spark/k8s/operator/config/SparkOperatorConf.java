@@ -222,6 +222,79 @@ public final class SparkOperatorConf {
           .build();
 
   /**
+   * Whether the operator records the number of active and ready executors of an application in
+   * {@code status.activeExecutors} and {@code status.readyExecutors}, and the highest executor ID
+   * of an application with Dynamic Allocation in {@code status.maxExecutorId}. Turning it off stops
+   * the status writes which they cause, and clears them, as before 1.2.0.
+   */
+  public static final ConfigOption<Boolean> EXECUTOR_COUNTS_ENABLED =
+      ConfigOption.<Boolean>builder()
+          .key("spark.kubernetes.operator.reconciler.executorCountsEnabled")
+          .enableDynamicOverride(true)
+          .description(
+              "Whether the operator records the number of active and ready executor pods of a "
+                  + "Spark application in its status.activeExecutors and status.readyExecutors, "
+                  + "and the highest executor ID of an application with Dynamic Allocation in its "
+                  + "status.maxExecutorId, which a client such as a batch scheduler can use to "
+                  + "size an application, to tell whether its executors have started and to tell "
+                  + "its scale-ups apart. Turning it off stops the status writes which they "
+                  + "cause, e.g. to reduce the load on the API server and etcd, and clears them, "
+                  + "as before 1.2.0. status.executorState is not affected.")
+          .typeParameterClass(Boolean.class)
+          .defaultValue(true)
+          .build();
+
+  /**
+   * Whether the operator records the state of each executor in {@code status.executorState}. The
+   * executor counts and the highest executor ID are recorded either way, unless {@code
+   * executorCountsEnabled} is off, and change less often, since an executor state also changes when
+   * the pod of an executor starts running and when it completes or fails, so the executor states
+   * are off by default to reduce the status writes of an application.
+   */
+  public static final ConfigOption<Boolean> EXECUTOR_STATE_ENABLED =
+      ConfigOption.<Boolean>builder()
+          .key("spark.kubernetes.operator.reconciler.executorStateEnabled")
+          .enableDynamicOverride(true)
+          .description(
+              "Whether the operator records the state of each executor of a Spark "
+                  + "application with Dynamic Allocation in its status.executorState. Its "
+                  + "status.activeExecutors, status.readyExecutors and status.maxExecutorId, "
+                  + "which a scheduler needs, are recorded either way, "
+                  + "unless executorCountsEnabled is off. An "
+                  + "application without Dynamic Allocation records only its "
+                  + "status.activeExecutors and status.readyExecutors. The counts and the "
+                  + "ID change when an executor is added, becomes ready, starts being deleted and "
+                  + "ends, while an executor state also changes when its pod starts running and "
+                  + "when it completes or fails, and every executor state adds to each write, so "
+                  + "the executor states are off by default to write the status of an "
+                  + "application less often and smaller.")
+          .typeParameterClass(Boolean.class)
+          .defaultValue(false)
+          .build();
+
+  /**
+   * The maximum number of executors which the operator records in the {@code status.executorState}
+   * of a Spark application. Beyond it, the executors which are gone are evicted first, oldest
+   * first, so that a long-running application keeps recording its new executors. It is at most
+   * 5000, which a larger or a non-positive value stands for, so that the status cannot outgrow the
+   * size limit of a Kubernetes object.
+   */
+  public static final ConfigOption<Integer> MAX_TRACKED_EXECUTOR_PER_APP =
+      ConfigOption.<Integer>builder()
+          .key("spark.kubernetes.operator.reconciler.maxTrackedExecutorPerApp")
+          .enableDynamicOverride(true)
+          .description(
+              "The maximum number of executors which the operator records in the "
+                  + "status.executorState of a Spark application, to keep the status within the "
+                  + "size limit of a Kubernetes object. Beyond it, the executors which are gone "
+                  + "are evicted first, oldest first, and then the newest pending or running "
+                  + "executors, with a warning. It is at most 5000, which a larger or a "
+                  + "non-positive value stands for.")
+          .typeParameterClass(Integer.class)
+          .defaultValue(1000)
+          .build();
+
+  /**
    * Grace period (in seconds) the operator waits for the pod informer cache to catch up
    * after the driver pod is observed missing, before doing a live API verification. Brief
    * cache lag during pod creation/update event propagation is normal; only sustained absence

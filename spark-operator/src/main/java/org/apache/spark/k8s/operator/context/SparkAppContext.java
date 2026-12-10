@@ -170,6 +170,24 @@ public class SparkAppContext extends BaseContext<SparkApplication> {
   }
 
   /**
+   * Returns the driver pods of the Spark application in the informer cache, of any attempt, see
+   * {@link org.apache.spark.k8s.operator.utils.ExecutorStateUtils.CurrentAttempt}.
+   *
+   * @return A Set of Pods with the driver labels of the application.
+   */
+  public Set<Pod> getDriverPodsForApplication() {
+    return josdkContext
+        .getSecondaryResourcesAsStream(Pod.class)
+        .filter(
+            p ->
+                p.getMetadata()
+                    .getLabels()
+                    .entrySet()
+                    .containsAll(driverLabels(sparkApplication).entrySet()))
+        .collect(Collectors.toSet());
+  }
+
+  /**
    * Returns a set of executor pods for the Spark application.
    *
    * @return A Set of Pods representing the executors.
