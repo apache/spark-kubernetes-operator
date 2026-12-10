@@ -43,6 +43,7 @@ import io.javaoperatorsdk.operator.processing.event.ResourceID;
 import io.javaoperatorsdk.operator.processing.event.source.SecondaryToPrimaryMapper;
 
 import org.apache.spark.k8s.operator.Constants;
+import org.apache.spark.k8s.operator.SparkAppSubmissionWorker;
 import org.apache.spark.k8s.operator.SparkApplication;
 import org.apache.spark.k8s.operator.SparkCluster;
 import org.apache.spark.k8s.operator.config.SparkOperatorConf;
@@ -120,6 +121,20 @@ public final class Utils {
     Map<String, String> labels = new HashMap<>();
     labels.put(LABEL_SPARK_OPERATOR_NAME, OPERATOR_APP_NAME.getValue());
     return labels;
+  }
+
+  /**
+   * Checks whether a SparkApplication enables Spark Dynamic Allocation in its sparkConf, see {@link
+   * SparkAppSubmissionWorker#isDynamicAllocationEnabled(String)}.
+   *
+   * @param app The SparkApplication object.
+   * @return True if Dynamic Allocation is enabled.
+   */
+  public static boolean isDynamicAllocationEnabled(final SparkApplication app) {
+    return SparkAppSubmissionWorker.isDynamicAllocationEnabled(
+        app.getSpec()
+            .getSparkConf()
+            .get(SparkAppSubmissionWorker.DYNAMIC_ALLOCATION_ENABLED_KEY));
   }
 
   /**

@@ -21,6 +21,7 @@ package org.apache.spark.k8s.operator;
 
 import static org.apache.spark.k8s.operator.SparkAppSubmissionWorker.DEFAULT_ID_LENGTH_LIMIT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -331,6 +332,36 @@ class SparkAppSubmissionWorkerTest {
     when(mockTolerations.getRestartConfig()).thenReturn(null);
     SparkAppDriverConf conf4 = submissionWorker.buildDriverConf(mockApp, Map.of());
     assertEquals("false", conf4.get("spark.kubernetes.executor.deleteOnTermination", "true"));
+  }
+
+  @Test
+  void dynamicAllocationIsEnabledByATrimmedTrueInAnyCase() {
+    for (String enabled : new String[] {"true", "TRUE", "True", " true ", "true\n"}) {
+      assertTrue(SparkAppSubmissionWorker.isDynamicAllocationEnabled(enabled), enabled);
+    }
+    for (String disabled : new String[] {"false", " false", "", "yes", "1"}) {
+      assertFalse(SparkAppSubmissionWorker.isDynamicAllocationEnabled(disabled), disabled);
+    }
+    assertFalse(SparkAppSubmissionWorker.isDynamicAllocationEnabled(null));
+  }
+
+  @Test
+  void useExecutorDeletionForDynamicAllocationWithAPaddedValue() {
+    SparkApplication mockApp = mock(SparkApplication.class);
+    ApplicationSpec mockSpec = mock(ApplicationSpec.class);
+    ApplicationTolerations mockTolerations = mock(ApplicationTolerations.class);
+    when(mockSpec.getApplicationTolerations()).thenReturn(mockTolerations);
+    // Spark runs Dynamic Allocation with it, so the default of a static application is not set
+    when(mockSpec.getSparkConf()).thenReturn(Map.of("spark.dynamicAllocation.enabled", "true "));
+    ObjectMeta appMeta = new ObjectMetaBuilder().withName("app1").withNamespace("ns1").build();
+    when(mockApp.getSpec()).thenReturn(mockSpec);
+    when(mockApp.getMetadata()).thenReturn(appMeta);
+    when(mockTolerations.getRestartConfig())
+        .thenReturn(RestartConfig.builder().restartPolicy(RestartPolicy.Never).build());
+
+    SparkAppDriverConf conf = new SparkAppSubmissionWorker().buildDriverConf(mockApp, Map.of());
+
+    assertEquals("true", conf.get("spark.kubernetes.executor.deleteOnTermination", "true"));
   }
 
   @Test
