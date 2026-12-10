@@ -95,6 +95,54 @@ class StatusRecorderTest {
   }
 
   @Test
+  void doesNotSendTheStatusAgainOnAConflictWhenAskedNotTo() {
+    var testResource = getSparkApplication("1");
+    var resourceV2 = getSparkApplication("2");
+    var resourceV3 = getSparkApplication("3");
+
+    var context = contextFor(testResource);
+    var basePath =
+        "/apis/spark.apache.org/v1/namespaces/"
+            + DEFAULT_NS
+            + "/sparkapplications/"
+            + testResource.getMetadata().getName();
+    var statusPath = basePath + "/status";
+    server.expect().withPath(statusPath).andReturn(409, null).once();
+    // Neither of these may be requested: the status was computed from a stale copy
+    server.expect().withPath(basePath).andReturn(200, resourceV2).once();
+    server.expect().withPath(statusPath).andReturn(200, resourceV3).once();
+
+    assertThat(statusRecorder.persistStatusUnlessConflict(context, new ApplicationStatus()))
+        .isFalse();
+
+    assertThat(server.getRequestCount()).isEqualTo(1);
+    verifyNoInteractions(mockStatusListener, mockEventRecorder);
+  }
+
+  @Test
+  void writesTheStatusUnlessAConflict() {
+    var testResource = getSparkApplication("1");
+    var resourceV2 = getSparkApplication("2");
+    var context = contextFor(testResource);
+    var statusPath =
+        "/apis/spark.apache.org/v1/namespaces/"
+            + DEFAULT_NS
+            + "/sparkapplications/"
+            + testResource.getMetadata().getName()
+            + "/status";
+    server.expect().withPath(statusPath).andReturn(200, resourceV2).once();
+
+    assertThat(statusRecorder.persistStatusUnlessConflict(context, new ApplicationStatus()))
+        .isTrue();
+
+    verify(mockStatusListener, times(1))
+        .listenStatus(
+            assertArg(a -> assertThat(a.getMetadata().getResourceVersion()).isEqualTo("2")),
+            any(),
+            any());
+  }
+
+  @Test
   void retriesFailedStatusPatches() {
     var testResource = getSparkApplication("1");
     var resourceV2 = getSparkApplication("2");

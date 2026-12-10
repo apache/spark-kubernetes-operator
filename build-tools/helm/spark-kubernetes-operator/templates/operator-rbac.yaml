@@ -53,6 +53,15 @@ rules:
       - update
       - patch
       - delete
+  # The executor pods of the Deployment allocator are owned by a ReplicaSet of a Deployment, which
+  # the operator reads to tell whether the driver of the current attempt owns them
+  - apiGroups:
+      - "apps"
+    resources:
+      - replicasets
+      - deployments
+    verbs:
+      - get
   - apiGroups:
       - "autoscaling"
     resources:

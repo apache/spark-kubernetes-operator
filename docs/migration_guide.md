@@ -28,6 +28,29 @@ affect building the project, CI, tests or examples.
 
 ## Upgrading from 1.1 to 1.2
 
+### Kubernetes and CRDs
+
+- Since 1.2.0, the `v1` CRD of `SparkApplication` has the optional status fields
+  `activeExecutors`, `readyExecutors`, `maxExecutorId` and `executorState`, see
+  [Executor States](spark_custom_resources.md#executor-states). Since `helm upgrade` does not
+  update CRDs, replace them before upgrading the operator, e.g. with the CRDs of the Helm chart
+  `1.10.0`, which deploys 1.2.0. Otherwise, the API server drops these fields from the status.
+
+  ```bash
+  helm repo update
+  helm pull spark/spark-kubernetes-operator --version 1.10.0 --untar
+  kubectl replace -f spark-kubernetes-operator/crds/
+  ```
+
+### Helm Chart
+
+- Since 1.2.0, the operator ClusterRole and Roles grant `get` on `replicasets` and `deployments` in
+  the `apps` API group. The operator reads them to tell the executor pods of the Deployment
+  allocator (`spark.kubernetes.allocation.pods.allocator=deployment`) of an application apart,
+  for `status.activeExecutors` and the other executor fields. If you manage the operator Role or
+  ClusterRole yourself, add them to it as well. Without them, the executors of the Deployment
+  allocator are not counted, and the operator logs a warning once.
+
 ### Operator
 
 - Since 1.2.0, the `reconciliation.cleanup` counters of the Java Operator SDK metrics are named
@@ -52,6 +75,21 @@ affect building the project, CI, tests or examples.
 
 ### SparkApplication
 
+- Since 1.2.0, `spark.dynamicAllocation.enabled` is read like Apache Spark reads it, `true` in any
+  case and ignoring surrounding whitespace, e.g. `"true "` enables Dynamic Allocation. 1.1 read
+  such a value as `false`, unlike Spark, which ran the application with Dynamic Allocation: with
+  `restartPolicy: Never`, the operator set `spark.kubernetes.executor.deleteOnTermination` to
+  `false` as for an application without Dynamic Allocation, and it could report
+  `RunningWithPartialCapacity` from the number of executors in the spec. To keep the executor pods
+  of such an application after it ends, set `spark.kubernetes.executor.deleteOnTermination` to
+  `false` in its `sparkConf`.
+- Since 1.2.0, the operator records `status.activeExecutors` and `status.readyExecutors` of every
+  application, and `status.maxExecutorId` of an application with Dynamic Allocation, so it also
+  writes the status of an application when one of its executors is added, becomes ready or is
+  removed. 1.1 recorded none of them. To restore the previous behavior, set
+  `spark.kubernetes.operator.reconciler.executorCountsEnabled` to `false`, which can also be
+  overridden through dynamic configuration, and clears the fields of the applications which are
+  not terminated.
 - Since 1.2.0, the `Ingress`, `HTTPRoute` and `GRPCRoute` of `spec.driverServiceIngressList`,
   `spec.driverHttpRouteList` and `spec.driverGrpcRouteList` are created in the namespace of the
   application like their Services, ignoring `ingressMetadata.namespace`,

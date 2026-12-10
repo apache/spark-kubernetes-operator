@@ -20,6 +20,8 @@
 package org.apache.spark.k8s.operator.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Map;
 import java.util.Properties;
@@ -27,6 +29,7 @@ import java.util.Properties;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import org.apache.spark.k8s.operator.SparkApplication;
 import org.apache.spark.k8s.operator.config.SparkOperatorConf;
 import org.apache.spark.k8s.operator.config.SparkOperatorConfManager;
 
@@ -108,5 +111,15 @@ class UtilsTest {
     assertEquals("custom-value", redacted.get("custom.confidential.conf"));
     assertEquals("default", redacted.get("spark.kubernetes.operator.namespace"));
     assertEquals(props.keySet(), redacted.keySet());
+  }
+
+  @Test
+  void dynamicAllocationIsEnabledByATrimmedTrue() {
+    SparkApplication app = TestUtils.createMockApp("default");
+    assertFalse(Utils.isDynamicAllocationEnabled(app));
+    app.getSpec().getSparkConf().put("spark.dynamicAllocation.enabled", " True ");
+    assertTrue(Utils.isDynamicAllocationEnabled(app));
+    app.getSpec().getSparkConf().put("spark.dynamicAllocation.enabled", "false");
+    assertFalse(Utils.isDynamicAllocationEnabled(app));
   }
 }

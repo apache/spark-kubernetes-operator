@@ -49,6 +49,8 @@ spec:
           kubectl auth can-i patch  events --all-namespaces
           kubectl auth can-i watch  statefulsets.apps --all-namespaces
           kubectl auth can-i create statefulsets.apps --all-namespaces
+          kubectl auth can-i get    replicasets.apps --all-namespaces
+          kubectl auth can-i get    deployments.apps --all-namespaces
           kubectl auth can-i watch  horizontalpodautoscalers.autoscaling --all-namespaces
           kubectl auth can-i create horizontalpodautoscalers.autoscaling --all-namespaces
           kubectl auth can-i watch  sparkapplications.spark.apache.org --all-namespaces
