@@ -45,4 +45,5 @@ public class WorkerSpec {
   protected ServiceSpec serviceSpec;
   protected ObjectMeta serviceMetadata;
   protected HorizontalPodAutoscalerSpec horizontalPodAutoscalerSpec;
+  protected WorkerNetworkPolicySpec networkPolicy;
 }
