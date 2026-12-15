@@ -71,6 +71,9 @@ public class SparkAppSubmissionWorker {
   /** Default master URL prefix for Kubernetes. */
   public static final String DEFAULT_MASTER_URL_PREFIX = "k8s://";
 
+  /** The Spark configuration which enables Dynamic Allocation. */
+  public static final String DYNAMIC_ALLOCATION_ENABLED_KEY = "spark.dynamicAllocation.enabled";
+
   /** Property name for the Spark master URL prefix. */
   public static final String MASTER_URL_PREFIX_PROPS_NAME = "spark.master.url.prefix";
 
@@ -178,7 +181,7 @@ public class SparkAppSubmissionWorker {
     // explicit API invocations. If the application is configured to restart, the driver pod may be
     // recreated while executor pods linger, so executors must be deleted on termination explicitly.
     RestartConfig restartConfig = applicationSpec.getApplicationTolerations().getRestartConfig();
-    if (!"true".equalsIgnoreCase(effectiveSparkConf.get("spark.dynamicAllocation.enabled", "false"))
+    if (!isDynamicAllocationEnabled(effectiveSparkConf.get(DYNAMIC_ALLOCATION_ENABLED_KEY, null))
         && (restartConfig == null || RestartPolicy.Never == restartConfig.getRestartPolicy())) {
       effectiveSparkConf.setIfMissing("spark.kubernetes.executor.deleteOnTermination", "false");
     }
@@ -220,6 +223,18 @@ public class SparkAppSubmissionWorker {
         driverHttpRouteList,
         driverGrpcRouteList,
         configMapSpecs);
+  }
+
+  /**
+   * Checks whether a value of {@link #DYNAMIC_ALLOCATION_ENABLED_KEY} enables Dynamic Allocation.
+   * Like Spark, which reads it as a trimmed boolean, the value is {@code true} in any case and
+   * with any surrounding whitespace. Spark rejects other values than true and false at start-up.
+   *
+   * @param value The value of spark.dynamicAllocation.enabled, or null if it is not set.
+   * @return True if the value enables Dynamic Allocation.
+   */
+  public static boolean isDynamicAllocationEnabled(final String value) {
+    return value != null && "true".equalsIgnoreCase(value.trim());
   }
 
   /**

@@ -86,9 +86,12 @@ public class StatusRecorder<
    * @param context Context of the resource for which status update should be performed.
    * @param currentStateEventMessage The message of the event about the current state, or null for
    *     the message of that state.
+   * @param retryOnConflict Whether a conflict refreshes the resource version and sends the status
+   *     again. Otherwise, a conflict is thrown at once, since the status was computed from a stale
+   *     copy of the resource.
    */
   private void patchAndStatusWithVersionLocked(
-      BaseContext<CR> context, String currentStateEventMessage) {
+      BaseContext<CR> context, String currentStateEventMessage, boolean retryOnConflict) {
     CR resource = context.getResource();
     KubernetesClient client = context.getClient();
     ObjectNode newStatusNode = objectMapper.convertValue(resource.getStatus(), ObjectNode.class);
@@ -110,6 +113,9 @@ public class StatusRecorder<
         err = null;
         break;
       } catch (KubernetesClientException e) {
+        if (e.getCode() == HTTP_CONFLICT && !retryOnConflict) {
+          throw e;
+        }
         log.debug("Error while patching status, retrying {}/{}...", i, maxRetry, e);
         if (e.getCode() == HTTP_CONFLICT) {
           try {
@@ -250,7 +256,7 @@ public class StatusRecorder<
       BaseContext<CR> context, STATUS newStatus, String currentStateEventMessage) {
     try {
       context.getResource().setStatus(newStatus);
-      patchAndStatusWithVersionLocked(context, currentStateEventMessage);
+      patchAndStatusWithVersionLocked(context, currentStateEventMessage, true);
       return true;
     } catch (KubernetesClientException e) {
       log.error("Error while persisting status to {}", newStatus, e);
@@ -259,6 +265,34 @@ public class StatusRecorder<
             context.getEventRecorder(),
             EventUtils.REASON_STATUS_UPDATE_FAILED,
             "Failed to update status, the reported status may be stale. " + EventUtils.describe(e));
+      }
+      return false;
+    }
+  }
+
+  /**
+   * Persists the new status of the resource to the Kubernetes cluster, like {@link
+   * #persistStatus(BaseContext, BaseStatus)}, unless the resource changed since it was read. A
+   * conflict means that the new status was computed from a stale copy of the resource, e.g. one
+   * which an informer seeds and which misses the latest status, so it is not sent again over the
+   * latest status, and the caller computes it again from the latest copy in a later reconciliation.
+   * It is meant for a status which is derived from the resource and its pods, like the executors of
+   * an application, rather than for a state transition.
+   *
+   * @param context The BaseContext containing the resource and client.
+   * @param newStatus The new status to persist.
+   * @return true if the status is successfully patched, false on a conflict or another failure.
+   */
+  public boolean persistStatusUnlessConflict(BaseContext<CR> context, STATUS newStatus) {
+    try {
+      context.getResource().setStatus(newStatus);
+      patchAndStatusWithVersionLocked(context, null, false);
+      return true;
+    } catch (KubernetesClientException e) {
+      if (e.getCode() == HTTP_CONFLICT) {
+        log.debug("The resource changed since it was read, the status is not written", e);
+      } else {
+        log.error("Error while persisting status to {}", newStatus, e);
       }
       return false;
     }
