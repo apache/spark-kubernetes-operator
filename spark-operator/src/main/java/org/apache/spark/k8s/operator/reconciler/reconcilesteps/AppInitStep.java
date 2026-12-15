@@ -55,6 +55,7 @@ import org.apache.spark.k8s.operator.status.ApplicationStatus;
 import org.apache.spark.k8s.operator.utils.EventUtils;
 import org.apache.spark.k8s.operator.utils.ReconcilerUtils;
 import org.apache.spark.k8s.operator.utils.SparkAppStatusRecorder;
+import org.apache.spark.k8s.operator.utils.ZonePinningUtils;
 
 /** Request all driver and its resources when starting an attempt. */
 @Slf4j
@@ -122,36 +123,31 @@ public final class AppInitStep extends AppReconcileStep {
         return ReconcileProgress.completeAndRequeueAfter(Duration.between(now, restartTime));
       }
     }
+    if (ZonePinningUtils.isAnnotationIgnored(app)) {
+      warnZoneAnnotationIgnored(context);
+    }
+    Optional<String> zone = Optional.empty();
     try {
       Optional<ReconcileProgress> kueueHold = holdForKueueAdmission(context, app, driverRequested);
       if (kueueHold.isPresent()) {
         return kueueHold.get();
       }
-      List<HasMetadata> preResourcesSpec = context.getDriverPreResourcesSpec();
-      for (HasMetadata resource : preResourcesSpec) {
-        Optional<HasMetadata> createdResource =
-            ReconcilerUtils.getOrCreateSecondaryResource(context.getClient(), resource);
-        if (createdResource.isEmpty()) {
-          return appendStateAndImmediateRequeue(
-              context, statusRecorder, creationFailureState(resource));
+      if (ZonePinningUtils.needsZone(app)) {
+        try {
+          driverRequested = driverRequested || isDriverRequested(context);
+        } catch (KubernetesClientException e) {
+          // Pinning an attempt whose driver is running unpinned would record a wrong zone
+          log.warn("Failed to check whether the driver exists before pinning it to a zone.", e);
+          return completeAndDefaultRequeue();
+        }
+        if (!driverRequested) {
+          zone = ZonePinningUtils.chooseZone(app, context.getCachedApplications());
         }
       }
-      Optional<Pod> driverPod =
-          ReconcilerUtils.getOrCreateSecondaryResource(
-              context.getClient(), context.getDriverPodSpec());
-      if (driverPod.isPresent()) {
-        DriverResourceDecorator decorator = new DriverResourceDecorator(driverPod.get());
-        preResourcesSpec.forEach(decorator::decorate);
-        context.getClient().resourceList(preResourcesSpec).forceConflicts().serverSideApply();
-        List<HasMetadata> driverResources = context.getDriverResourcesSpec();
-        driverResources.forEach(decorator::decorate);
-        for (HasMetadata resource : driverResources) {
-          Optional<HasMetadata> createdResource =
-              ReconcilerUtils.getOrCreateSecondaryResource(context.getClient(), resource);
-          if (createdResource.isEmpty()) {
-            return appendStateAndImmediateRequeue(
-                context, statusRecorder, creationFailureState(resource));
-          }
+      if (zone.isEmpty()) {
+        Optional<ReconcileProgress> failure = requestDriverResources(context, statusRecorder);
+        if (failure.isPresent()) {
+          return failure.get();
         }
       }
     } catch (Exception e) {
@@ -176,6 +172,9 @@ public final class AppInitStep extends AppReconcileStep {
       }
       return completeAndImmediateRequeue();
     }
+    if (zone.isPresent()) {
+      return pinToZone(context, statusRecorder, zone.get());
+    }
     ApplicationStatus updatedStatus =
         context
             .getResource()
@@ -184,6 +183,97 @@ public final class AppInitStep extends AppReconcileStep {
                 new ApplicationState(
                     ApplicationStateSummary.DriverRequested, Constants.DRIVER_REQUESTED_MESSAGE));
     return attemptStatusUpdate(context, statusRecorder, updatedStatus, completeAndDefaultRequeue());
+  }
+
+  /**
+   * Requests the driver and its resources.
+   *
+   * @param context The SparkAppContext for the application.
+   * @param statusRecorder The SparkAppStatusRecorder for recording status updates.
+   * @return The progress to return if a resource cannot be created, or empty to proceed.
+   */
+  private Optional<ReconcileProgress> requestDriverResources(
+      SparkAppContext context, SparkAppStatusRecorder statusRecorder) {
+    List<HasMetadata> preResourcesSpec = context.getDriverPreResourcesSpec();
+    for (HasMetadata resource : preResourcesSpec) {
+      Optional<HasMetadata> createdResource =
+          ReconcilerUtils.getOrCreateSecondaryResource(context.getClient(), resource);
+      if (createdResource.isEmpty()) {
+        return Optional.of(
+            appendStateAndImmediateRequeue(
+                context, statusRecorder, creationFailureState(resource)));
+      }
+    }
+    Optional<Pod> driverPod =
+        ReconcilerUtils.getOrCreateSecondaryResource(
+            context.getClient(), context.getDriverPodSpec());
+    if (driverPod.isPresent()) {
+      DriverResourceDecorator decorator = new DriverResourceDecorator(driverPod.get());
+      preResourcesSpec.forEach(decorator::decorate);
+      context.getClient().resourceList(preResourcesSpec).forceConflicts().serverSideApply();
+      List<HasMetadata> driverResources = context.getDriverResourcesSpec();
+      driverResources.forEach(decorator::decorate);
+      for (HasMetadata resource : driverResources) {
+        Optional<HasMetadata> createdResource =
+            ReconcilerUtils.getOrCreateSecondaryResource(context.getClient(), resource);
+        if (createdResource.isEmpty()) {
+          return Optional.of(
+              appendStateAndImmediateRequeue(
+                  context, statusRecorder, creationFailureState(resource)));
+        }
+      }
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * Records the zone chosen for the current attempt in the status before any driver resource is
+   * requested, so that every resource spec built for the attempt from then on, which the driver
+   * and the executor pod template are created from, gets the same zone. The driver is requested in
+   * the next reconcile, which reads the recorded zone, since the resource spec of this context may
+   * have been built without it already. It runs outside the SchedulingFailure handling of the
+   * driver request, so that a failure to persist the zone is retried rather than failing the
+   * application.
+   *
+   * @param context The SparkAppContext for the application.
+   * @param statusRecorder The SparkAppStatusRecorder for recording status updates.
+   * @param zone The zone chosen for the current attempt.
+   * @return The progress which requeues the application right away.
+   */
+  private ReconcileProgress pinToZone(
+      SparkAppContext context, SparkAppStatusRecorder statusRecorder, String zone) {
+    SparkApplication app = context.getResource();
+    ApplicationStatus updatedStatus = app.getStatus().pinCurrentAttemptToZone(zone);
+    if (!statusRecorder.persistStatus(context, updatedStatus)) {
+      log.warn("Failed to persist the zone of the attempt, will retry in next reconcile attempt");
+      return completeAndImmediateRequeue();
+    }
+    EventUtils.normal(
+        context.getEventRecorder(),
+        EventUtils.REASON_ZONE_PINNED,
+        "Pinned the driver and executors of attempt "
+            + app.getStatus().getCurrentAttemptSummary().getAttemptInfo().getId()
+            + " to zone "
+            + zone
+            + ".");
+    return completeAndImmediateRequeue();
+  }
+
+  /**
+   * Reports that the zone annotation of an application queued through Kueue is ignored, since
+   * Kueue owns the placement of a queued application. The annotation is set by the author of the
+   * application, so the event is the only signal that it is not pinned.
+   *
+   * @param context The SparkAppContext for the application.
+   */
+  private static void warnZoneAnnotationIgnored(SparkAppContext context) {
+    EventUtils.warn(
+        context.getEventRecorder(),
+        EventUtils.REASON_ZONE_ANNOTATION_IGNORED,
+        "The "
+            + Constants.ANNOTATION_ZONE
+            + " annotation is ignored because the SparkApplication is queued through Kueue, "
+            + "which decides its placement.");
   }
 
   /**

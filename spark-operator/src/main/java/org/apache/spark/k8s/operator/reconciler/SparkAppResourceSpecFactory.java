@@ -50,6 +50,7 @@ import org.apache.spark.k8s.operator.spec.ApplicationSpec;
 import org.apache.spark.k8s.operator.spec.BaseApplicationTemplateSpec;
 import org.apache.spark.k8s.operator.utils.ModelUtils;
 import org.apache.spark.k8s.operator.utils.ReconcilerUtils;
+import org.apache.spark.k8s.operator.utils.ZonePinningUtils;
 
 /** Factory for creating SparkAppResourceSpec objects. */
 @Slf4j
@@ -141,6 +142,8 @@ public final class SparkAppResourceSpecFactory {
         getOrCreateLocalFileForSpec(
             app, confOverrides, app.getSpec().getExecutorSpec(),
             EXECUTOR_SPARK_TEMPLATE_FILE_PROP_KEY, "-executor-"));
+    // After the pod template files, so that a zone conf never replaces the operator's temp file
+    ZonePinningUtils.sparkConfOverrides(app).forEach(confOverrides::putIfAbsent);
     return confOverrides;
   }
 

@@ -23,6 +23,7 @@ import static org.apache.spark.k8s.operator.Constants.DRIVER_SPARK_TEMPLATE_FILE
 import static org.apache.spark.k8s.operator.Constants.EXECUTOR_SPARK_TEMPLATE_FILE_PROP_KEY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -49,9 +50,11 @@ import org.mockito.ArgumentCaptor;
 import org.apache.spark.k8s.operator.SparkAppResourceSpec;
 import org.apache.spark.k8s.operator.SparkAppSubmissionWorker;
 import org.apache.spark.k8s.operator.SparkApplication;
+import org.apache.spark.k8s.operator.config.SparkOperatorConf;
 import org.apache.spark.k8s.operator.kueue.KueuePodSetInfo;
 import org.apache.spark.k8s.operator.spec.BaseApplicationTemplateSpec;
 import org.apache.spark.k8s.operator.utils.ModelUtils;
+import org.apache.spark.k8s.operator.utils.TestUtils;
 
 class SparkAppResourceSpecFactoryTest {
 
@@ -167,6 +170,81 @@ class SparkAppResourceSpecFactoryTest {
     // The temp files are cleaned up, and the SparkApplication is not modified
     templateFiles.values().forEach(path -> assertFalse(Files.exists(Path.of(path)), path));
     assertEquals(originalSpec, ModelUtils.objectMapper.writeValueAsString(app.getSpec()));
+  }
+
+  @Test
+  void testBuildResourceSpecPinsPinnedAttemptToItsZone() {
+    SparkApplication app = new SparkApplication();
+    app.setMetadata(
+        new ObjectMetaBuilder().withNamespace("foo").withName("bar-app").withUid("uid").build());
+    app.setStatus(app.getStatus().pinCurrentAttemptToZone("us-east-1a"));
+    TestUtils.setConfigKey(
+        SparkOperatorConf.ZONE_PINNING_SPARK_CONF, "spark.celeborn.tags.tagsExpr=az-{zone}");
+    try {
+      SparkAppResourceSpec mockSpec = mock(SparkAppResourceSpec.class);
+      Pod driver = new PodBuilder().withNewMetadata().endMetadata().build();
+      when(mockSpec.getConfiguredPod()).thenReturn(driver);
+      ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
+      SparkAppSubmissionWorker mockWorker = mock(SparkAppSubmissionWorker.class);
+      when(mockWorker.getResourceSpec(any(), any(), captor.capture())).thenReturn(mockSpec);
+
+      SparkAppResourceSpecFactory.buildResourceSpec(
+          app, mock(KubernetesClient.class), mockWorker, Map.of());
+
+      Map<String, String> props = captor.getValue();
+      assertEquals(
+          "us-east-1a",
+          props.get("spark.kubernetes.driver.node.selector.topology.kubernetes.io/zone"));
+      assertEquals(
+          "us-east-1a",
+          props.get("spark.kubernetes.executor.node.selector.topology.kubernetes.io/zone"));
+      assertEquals("az-us-east-1a", props.get("spark.celeborn.tags.tagsExpr"));
+    } finally {
+      TestUtils.setConfigKey(SparkOperatorConf.ZONE_PINNING_SPARK_CONF, "");
+    }
+  }
+
+  @Test
+  void testZoneConfDoesNotReplaceTheOperatorPodTemplateFile() throws Exception {
+    // An admin's template, which must neither replace the application's nor be deleted
+    Path adminTemplate = Files.createTempFile("admin-executor-", ".yaml");
+    SparkApplication app = new SparkApplication();
+    app.setMetadata(
+        new ObjectMetaBuilder().withNamespace("foo").withName("bar-app").withUid("uid").build());
+    BaseApplicationTemplateSpec executorSpec = new BaseApplicationTemplateSpec();
+    executorSpec.setPodTemplateSpec(
+        new PodTemplateSpecBuilder().withNewMetadata().addToLabels("foo", "bar").endMetadata()
+            .build());
+    app.getSpec().setExecutorSpec(executorSpec);
+    app.setStatus(app.getStatus().pinCurrentAttemptToZone("us-east-1a"));
+    TestUtils.setConfigKey(
+        SparkOperatorConf.ZONE_PINNING_SPARK_CONF,
+        "spark.kubernetes.executor.podTemplateFile=" + adminTemplate + ";"
+            + "spark.kubernetes.driver.podTemplateFile=/opt/templates/driver-{zone}.yaml");
+    try {
+      SparkAppResourceSpec mockSpec = mock(SparkAppResourceSpec.class);
+      Pod driver = new PodBuilder().withNewMetadata().endMetadata().build();
+      when(mockSpec.getConfiguredPod()).thenReturn(driver);
+      ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
+      SparkAppSubmissionWorker mockWorker = mock(SparkAppSubmissionWorker.class);
+      when(mockWorker.getResourceSpec(any(), any(), captor.capture())).thenReturn(mockSpec);
+
+      SparkAppResourceSpecFactory.buildResourceSpec(
+          app, mock(KubernetesClient.class), mockWorker, Map.of());
+
+      Map<String, String> props = captor.getValue();
+      // The executor gets the template of the application, written by the operator
+      assertNotEquals(
+          adminTemplate.toString(), props.get("spark.kubernetes.executor.podTemplateFile"));
+      assertTrue(Files.exists(adminTemplate));
+      // The driver has no podTemplateSpec, so it gets the configured one
+      assertEquals(
+          "/opt/templates/driver-us-east-1a.yaml",
+          props.get("spark.kubernetes.driver.podTemplateFile"));
+    } finally {
+      TestUtils.setConfigKey(SparkOperatorConf.ZONE_PINNING_SPARK_CONF, "");
+      Files.deleteIfExists(adminTemplate);
+    }
   }
 
   private static Toleration toleration(String key) {

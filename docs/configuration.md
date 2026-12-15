@@ -100,7 +100,9 @@ replacing its `message`. A repeat carrying the same `message` may be paced by
 | `Normal` | All other states, e.g. `ScheduledToRestart`, `DriverRequested`, `DriverStarted`, `DriverReady`, `InitializedBelowThresholdExecutors`, `RunningHealthy`, `RunningWithPartialCapacity`, `Succeeded`, `ResourceReleased` and `Suspended` |
 
 The initial `Submitted` status of a new resource is not persisted to the API server on its own, so
-no event is published for it. A `Submitted` event is published only when a `SparkApplication` or a
+no event is published for it, unless the first attempt of a `SparkApplication` is
+[pinned to a zone](spark_custom_resources.md#zone-pinning), which persists it with the zone and
+publishes a `Submitted` event before the `ZonePinned` event. A `Submitted` event is published only when a `SparkApplication` or a
 `SparkCluster` moves from `Suspended` back to `Submitted`, after `spec.suspend` is set back to
 `false`, or after its eviction by Kueue.
 
@@ -118,16 +120,20 @@ In addition, the operator publishes the following `Warning` events.
 | `KueueResourceFlavorReadFailed` | Reading the `ResourceFlavor`s which Kueue assigned to an admitted `Workload` fails, so the node selector and the tolerations of the flavors cannot be applied. Transport-level errors are skipped and retried every 5 seconds, while a persistent failure is retried with the default interval. |
 | `KueuePodsReadyUpdateFailed` | Recording the `PodsReady` condition on the Kueue `Workload` of a running `SparkApplication` or `SparkCluster` fails, e.g. without the permission for the `workloads/status` subresource, so Kueue may evict it by a `PodsReadyTimeout`, which releases it and queues it again, a `SparkApplication` with a new attempt, even if its pods are ready. Transport-level errors and conflicts are skipped. A `SparkCluster` retries them every 5 seconds and a persistent failure with the default interval, while a `SparkApplication` retries any failure with its next reconciliation, so that the recording does not hold back the observation of its driver. See [Kueue](spark_custom_resources.md#kueue). |
 | `KueueDisabled` | A `SparkApplication` or `SparkCluster` labeled with `kueue.x-k8s.io/queue-name` is not queued, since `spark.kubernetes.operator.kueue.enabled` is disabled, so the driver (or master and worker) is requested without the Kueue admission. |
+| `ZoneAnnotationIgnored` | A `SparkApplication` with the `spark.operator/zone` annotation is queued through Kueue, which decides its placement, so it is not [pinned to a zone](spark_custom_resources.md#zone-pinning). It is republished while the application waits for the admission, subject to [`minIntervalSeconds`](#event-frequency). |
 
 For a resource held by [`spec.suspend`](spark_custom_resources.md#suspend) or queued by
-[Kueue](spark_custom_resources.md#kueue), the operator also publishes the following `Normal`
-events, since the resource stays in its initializing state without a state transition.
+[Kueue](spark_custom_resources.md#kueue), or a `SparkApplication`
+[pinned to a zone](spark_custom_resources.md#zone-pinning), the operator also publishes the
+following `Normal` events, since the resource stays in its initializing state without a state
+transition.
 
 | Reason | When |
 |---|---|
 | `SuspendHeld` | The resource is held by `spec.suspend`, so the driver (or master and worker) is not requested. It is republished every 30 minutes while the hold lasts (`spark.kubernetes.operator.reconciler.suspendHoldRequeueIntervalSeconds`), so a repeat bumps the `count` of the one event rather than creating another. A repeat is also subject to [`minIntervalSeconds`](#event-frequency). Suspending a queued resource releases its Kueue `Workload`, and the message says so, since the `KueueAdmissionPending` event it was queued with outlives that `Workload`; that repeat carries a new `message`, so it is published even within the interval. |
 | `KueueAdmissionPending` | The Kueue `Workload` waits for the admission, for its reactivation, or for the requeue backoff after an eviction. It is republished while it waits, subject to [`minIntervalSeconds`](#event-frequency), so a repeat bumps the `count` of the one event rather than creating another. |
 | `KueueAdmitted` | Kueue admitted the `Workload`, so the driver (or master and worker) is requested. |
+| `ZonePinned` | An attempt of a `SparkApplication` is pinned to a topology zone before its driver is requested. See [Zone Pinning](spark_custom_resources.md#zone-pinning). |
 
 The `reason` values and the reporting component are stable, while the `message` values may change
 between releases. Note that Kubernetes retains events only for a limited time (one hour by
