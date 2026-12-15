@@ -290,6 +290,66 @@ class AppInitStepTest {
   }
 
   @Test
+  void attemptWhoseDriverExistsIsNotPinned() {
+    TestUtils.setConfigKey(SparkOperatorConf.ZONE_PINNING_ZONES, "us-east-1a");
+    try {
+      AppInitStep appInitStep = new AppInitStep();
+      SparkAppContext mocksparkAppContext = mock(SparkAppContext.class);
+      SparkAppStatusRecorder recorder = mock(SparkAppStatusRecorder.class);
+      SparkApplication application = new SparkApplication();
+      application.setMetadata(applicationMetadata);
+      when(mocksparkAppContext.getResource()).thenReturn(application);
+      // E.g. the DriverRequested status update failed before the zones were configured
+      when(mocksparkAppContext.getCurrentAttemptDriverPod()).thenReturn(Optional.of(driverPodSpec));
+      when(mocksparkAppContext.getDriverPreResourcesSpec()).thenReturn(List.of());
+      when(mocksparkAppContext.getDriverPodSpec()).thenReturn(driverPodSpec);
+      when(mocksparkAppContext.getDriverResourcesSpec()).thenReturn(List.of());
+      when(mocksparkAppContext.getClient()).thenReturn(kubernetesClient);
+      ArgumentCaptor<ApplicationStatus> statusCaptor =
+          ArgumentCaptor.forClass(ApplicationStatus.class);
+      when(recorder.persistStatus(any(), statusCaptor.capture())).thenReturn(true);
+
+      ReconcileProgress reconcileProgress = appInitStep.reconcile(mocksparkAppContext, recorder);
+
+      Assertions.assertEquals(ReconcileProgress.completeAndDefaultRequeue(), reconcileProgress);
+      ApplicationStatus persisted = statusCaptor.getValue();
+      Assertions.assertEquals(
+          ApplicationStateSummary.DriverRequested,
+          persisted.getCurrentState().getCurrentStateSummary());
+      Assertions.assertNull(persisted.getCurrentAttemptSummary().getAttemptInfo().getZone());
+      verify(mocksparkAppContext, never()).getCachedApplications();
+    } finally {
+      TestUtils.setConfigKey(SparkOperatorConf.ZONE_PINNING_ZONES, "");
+    }
+  }
+
+  @Test
+  void failingZoneStatusUpdateIsNotASchedulingFailure() {
+    TestUtils.setConfigKey(SparkOperatorConf.ZONE_PINNING_ZONES, "us-east-1a");
+    try {
+      AppInitStep appInitStep = new AppInitStep();
+      SparkAppContext mocksparkAppContext = mock(SparkAppContext.class);
+      SparkAppStatusRecorder recorder = mock(SparkAppStatusRecorder.class);
+      SparkApplication application = new SparkApplication();
+      application.setMetadata(applicationMetadata);
+      when(mocksparkAppContext.getResource()).thenReturn(application);
+      when(mocksparkAppContext.getCachedApplications()).thenReturn(Stream.empty());
+      when(mocksparkAppContext.getEventRecorder()).thenReturn(eventRecorder);
+      // E.g. a status listener which throws
+      when(recorder.persistStatus(any(), any())).thenThrow(new IllegalStateException("listener"));
+
+      Assertions.assertThrows(
+          IllegalStateException.class,
+          () -> appInitStep.reconcile(mocksparkAppContext, recorder));
+
+      verify(recorder, never()).persistStatus(any(), any(), any());
+      verify(mocksparkAppContext, never()).getDriverPodSpec();
+    } finally {
+      TestUtils.setConfigKey(SparkOperatorConf.ZONE_PINNING_ZONES, "");
+    }
+  }
+
+  @Test
   void createdPreResourcesPatchedWithOwnerReferencesToDriver() {
     AppInitStep appInitStep = new AppInitStep();
     SparkAppContext mocksparkAppContext = mock(SparkAppContext.class);

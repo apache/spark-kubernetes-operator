@@ -113,7 +113,7 @@ flowchart TD
     init([Submitted or ScheduledToRestart]) --> suspend{spec.suspend?}
     suspend -->|set, nothing requested yet| suspendHold[Release the Workload, SuspendHeld event]
     suspend -->|unset, or requested already| queued{Queue label and Kueue enabled?}
-    queued -->|no| zone{SparkApplication to pin, and no zone recorded yet?}
+    queued -->|no| zone{SparkApplication to pin, no zone recorded and no driver requested yet?}
     zone -->|no| request[Request the driver, or the master and workers]
     zone -->|yes| pin[Record the zone of the attempt, ZonePinned event]
     queued -->|yes| requested{Driver or master requested already?}
@@ -153,7 +153,8 @@ flowchart TD
   reconciliation is requeued right away, so that every resource spec built for the attempt from
   then on gets the same zone. See [Zone Pinning](spark_custom_resources.md#zone-pinning).
 * A hold changes no state. The initial `Submitted` state of a first attempt is not persisted to the
-  API server until the next state, unless the attempt is pinned to a zone, so `kubectl get` shows an empty `Current State`, and the
+  API server until the next state, unless the attempt is pinned to a zone, so `kubectl get` shows
+  an empty `Current State`, and the
   `SuspendHeld`, `KueueAdmissionPending` and `KueueAdmitted`
   [events](configuration.md#kubernetes-events) show the progress instead. A hold completes the
   reconciliation with a requeue, after `spark.kubernetes.operator.reconciler.intervalSeconds` while

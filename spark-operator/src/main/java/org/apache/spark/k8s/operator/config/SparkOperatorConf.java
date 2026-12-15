@@ -816,11 +816,13 @@ public final class SparkOperatorConf {
               "Comma-separated list of topology zones, e.g. 'us-east-1a,us-east-1b'. "
                   + "When set, operator pins each attempt of a SparkApplication to the zone "
                   + "with the fewest active SparkApplications pinned to it, unless the "
-                  + "application sets the 'spark.operator/zone' annotation, before it requests "
-                  + "the driver. The driver and the executors of the attempt get a node "
-                  + "selector on the zone, and the zone is recorded in the attempt info of the "
-                  + "status. If empty, only applications with the annotation are pinned. "
-                  + "Applications queued through Kueue are not pinned.")
+                  + "application sets the 'spark.operator/zone' annotation or a node selector "
+                  + "on the topology key, before it requests the driver. The driver and the "
+                  + "executors of the attempt get a node selector on the zone, and the zone is "
+                  + "recorded in the attempt info of the status. If empty, only applications "
+                  + "with the annotation are pinned. Since an empty value falls back to the "
+                  + "startup value, set ',' to turn it off dynamically. Applications queued "
+                  + "through Kueue are not pinned.")
           .typeParameterClass(String.class)
           .defaultValue("")
           .build();
@@ -850,7 +852,8 @@ public final class SparkOperatorConf {
                   + "a pinned SparkApplication, with '{zone}' in the value replaced by its "
                   + "zone, e.g. 'spark.celeborn.tags.tagsExpr=az-{zone}' so that a remote "
                   + "shuffle service keeps the shuffle in the same zone. A key which the "
-                  + "application sets in its sparkConf is not overridden.")
+                  + "application sets in its sparkConf is not overridden. Since an empty value "
+                  + "falls back to the startup value, set ';' to turn it off dynamically.")
           .typeParameterClass(String.class)
           .defaultValue("")
           .build();

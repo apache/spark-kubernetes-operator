@@ -55,7 +55,7 @@ public class ApplicationAttemptInfo extends BaseAttemptInfo {
    * The topology zone which the driver and executors of this attempt are pinned to, or null if the
    * attempt is not pinned. It is chosen once per attempt, before the driver is requested.
    *
-   * @since 1.1.0
+   * @since 1.2.0
    */
   protected String zone;
 
@@ -87,7 +87,7 @@ public class ApplicationAttemptInfo extends BaseAttemptInfo {
   /**
    * Constructs a new ApplicationAttemptInfo with the given id, restart counters and zone.
    *
-   * @since 1.1.0
+   * @since 1.2.0
    */
   @JsonCreator
   public ApplicationAttemptInfo(
@@ -107,7 +107,7 @@ public class ApplicationAttemptInfo extends BaseAttemptInfo {
    *
    * @param pinnedZone The zone of the attempt.
    * @return A new ApplicationAttemptInfo with the same id and counters.
-   * @since 1.1.0
+   * @since 1.2.0
    */
   public ApplicationAttemptInfo withZone(String pinnedZone) {
     return new ApplicationAttemptInfo(

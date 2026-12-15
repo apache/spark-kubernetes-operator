@@ -926,13 +926,20 @@ operator can pin each attempt of a `SparkApplication` to a single zone.
 
 * Set `spark.kubernetes.operator.zonePinning.zones` to the zones to pin to, e.g.
   `us-east-1a,us-east-1b,us-east-1c`. Each attempt is pinned to the zone with the fewest active
-  `SparkApplication`s pinned to it. The count includes the zones which the operator chose in the
+  `SparkApplication`s pinned to it, that is, ones which are neither terminated nor suspended. The
+  count includes the zones which the operator chose in the
   last minute and its cache does not show yet, and a tie is broken by taking turns, so that
   applications submitted together spread over the zones. The count is the number of
   applications, not their resource requests. It is kept in the memory of the leader, so a burst
   of applications during a change of leader may spread less evenly.
 * Alternatively, or in addition, set the `spark.operator/zone` annotation on a `SparkApplication`
-  to pin every attempt of it to that zone, whether or not zones are configured.
+  to pin every attempt of it to that zone, whether or not zones are configured. The annotation is
+  ignored, with a `ZoneAnnotationIgnored` warning event, for an application queued through
+  [Kueue](#kueue).
+* While zones are configured, an application which selects its zone itself, with
+  `spark.kubernetes.{driver,executor,}node.selector.<topologyKey>` in its `sparkConf`, e.g. to stay
+  next to a zonal volume, is pinned to that zone rather than the least loaded one. The annotation
+  wins over it. An application whose driver and executors select different zones is not pinned.
 
 ```yaml
 apiVersion: spark.apache.org/v1
@@ -948,7 +955,15 @@ in `status.currentAttemptSummary.attemptInfo.zone`. The driver and the executors
 selector on the label `spark.kubernetes.operator.zonePinning.topologyKey`, which is
 `topology.kubernetes.io/zone` by default, through
 `spark.kubernetes.{driver,executor}.node.selector.*`. A node selector in a pod template on the
-same label is overridden. A restarted or resumed attempt chooses its zone again.
+same label is overridden. A restarted or resumed attempt chooses its zone again. An attempt whose
+driver was requested before the zone was chosen, e.g. when the zones are set while the operator
+restarts, is not pinned.
+
+The zone is recorded in a field which the CRDs have since 1.2.0. Since `helm upgrade` does not
+update CRDs, replace them with the ones of the Helm chart which deploys the operator before
+enabling the feature, e.g. with `kubectl replace -f spark-kubernetes-operator/crds/` as in the
+[migration guide](migration_guide.md). Otherwise, the API server drops the zone from the status,
+so `kubectl` shows none and the operator counts only the zones it chose in the last minute.
 
 `spark.kubernetes.operator.zonePinning.sparkConf` sets Spark configurations which depend on the
 zone, as semicolon-separated `key=value` pairs, with `{zone}` in the value replaced by the zone.
@@ -960,7 +975,14 @@ spark.kubernetes.operator.zonePinning.zones=us-east-1a,us-east-1b,us-east-1c
 spark.kubernetes.operator.zonePinning.sparkConf=spark.celeborn.tags.tagsExpr=az-{zone}
 ```
 
-A key which the application sets in its `sparkConf` is not overridden.
+A key which the application sets in its `sparkConf` is not overridden, and neither is the pod
+template file which the operator writes for the `podTemplateSpec` of the driver or the executors.
+
+The configured zones, the topology key and the zone of the annotation must be valid label values,
+or a valid label key for the topology key. Otherwise, the attempt ends in `SchedulingFailure`. All
+three options can be changed through the [dynamic configuration](configuration.md). Since an empty
+value there falls back to the value set at startup, set `zonePinning.zones` to `,` and
+`zonePinning.sparkConf` to `;` to turn them off dynamically.
 
 Note the following.
 

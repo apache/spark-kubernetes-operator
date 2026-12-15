@@ -38,11 +38,13 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.apache.spark.k8s.operator.Constants;
 import org.apache.spark.k8s.operator.SparkApplication;
 import org.apache.spark.k8s.operator.kueue.KueueWorkloadFactory;
+import org.apache.spark.k8s.operator.status.ApplicationStateSummary;
 import org.apache.spark.k8s.operator.status.ApplicationStatus;
 
 /**
@@ -59,6 +61,7 @@ public final class ZonePinningUtils {
   /** The placeholder for the zone in the values of the pinned Spark configurations. */
   public static final String ZONE_PLACEHOLDER = "{zone}";
 
+  private static final String NODE_SELECTOR_PREFIX = "spark.kubernetes.node.selector.";
   private static final String DRIVER_NODE_SELECTOR_PREFIX =
       "spark.kubernetes.driver.node.selector.";
   private static final String EXECUTOR_NODE_SELECTOR_PREFIX =
@@ -67,6 +70,14 @@ public final class ZonePinningUtils {
   // A Kubernetes label value, which a node selector requires.
   private static final Pattern LABEL_VALUE =
       Pattern.compile("([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)");
+
+  // A Kubernetes label key: an optional DNS subdomain prefix and '/', and a name.
+  private static final Pattern LABEL_KEY =
+      Pattern.compile(
+          "([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?"
+              + "[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?");
+
+  private static final int MAX_LABEL_KEY_PREFIX_LENGTH = 253;
 
   /** How long a zone chosen by this operator counts before the informer cache shows it. */
   static final Duration RECENT_PIN_TTL = Duration.ofSeconds(60);
@@ -78,7 +89,10 @@ public final class ZonePinningUtils {
   // Takes turns among the least loaded zones.
   private static final AtomicLong TIE_BREAKER = new AtomicLong();
 
-  private record RecentPin(String zone, Instant pinnedAt) {}
+  // Makes counting, choosing and remembering a zone atomic across concurrent reconciles.
+  private static final Object CHOOSE_LOCK = new Object();
+
+  private record RecentPin(String zone, long attemptId, Instant pinnedAt) {}
 
   private ZonePinningUtils() {}
 
@@ -119,56 +133,91 @@ public final class ZonePinningUtils {
    * @return True if a zone is to be chosen for the current attempt.
    */
   public static boolean needsZone(final SparkApplication app) {
-    if (currentAttemptZone(app).isPresent()) {
+    if (currentAttemptZone(app).isPresent() || isQueued(app)) {
       return false;
     }
-    if (KUEUE_ENABLED.getValue() && KueueWorkloadFactory.hasQueueName(app)) {
-      return false;
-    }
-    return requestedZone(app).isPresent() || !configuredZones().isEmpty();
+    return annotatedZone(app).isPresent() || !configuredZones().isEmpty();
   }
 
   /**
-   * Chooses the zone of the current attempt of the application. The zone annotation wins.
-   * Otherwise, it is the configured zone with the fewest other applications which are not
-   * terminated and whose current attempt is pinned to it, counting the zones which this operator
-   * chose recently and the cache does not show yet. Ties are broken by taking turns, so that
-   * applications which are submitted together spread over the tied zones.
+   * Checks whether the zone annotation of the application is ignored, since the application is
+   * queued through Kueue, which owns the placement of a queued application.
+   *
+   * @param app The SparkApplication.
+   * @return True if the application has the zone annotation and is queued through Kueue.
+   */
+  public static boolean isAnnotationIgnored(final SparkApplication app) {
+    return isQueued(app) && annotatedZone(app).isPresent();
+  }
+
+  /**
+   * Chooses the zone of the current attempt of the application. The zone annotation wins. Next
+   * comes the zone which the application selects itself, with a node selector on the topology key
+   * in its sparkConf. Otherwise, it is the configured zone with the fewest other applications
+   * which are not terminated or suspended and whose current attempt is pinned to it, counting the
+   * zones which this operator chose recently and the cache does not show yet. Ties are broken by
+   * taking turns, so that applications which are submitted together spread over the tied zones.
    *
    * @param app The SparkApplication.
    * @param otherApps The applications known to the operator, which may include the given one.
-   * @return The zone.
-   * @throws IllegalArgumentException if the annotation is not a valid label value, or no zone is
-   *     configured.
+   * @return The zone, or empty if there is none to pin to: no zone is configured and the
+   *     application has no annotation, or its driver and executors select different zones.
+   * @throws IllegalArgumentException if the annotation, the zone which the application selects,
+   *     a configured zone or the topology key is not valid.
    */
-  public static String chooseZone(
+  public static Optional<String> chooseZone(
       final SparkApplication app, final Stream<SparkApplication> otherApps) {
     return chooseZone(app, otherApps, Instant.now());
   }
 
-  static String chooseZone(
+  static Optional<String> chooseZone(
       final SparkApplication app, final Stream<SparkApplication> otherApps, final Instant now) {
-    String uid = app.getMetadata().getUid();
-    Optional<String> requested = requestedZone(app);
-    if (requested.isPresent()) {
-      String zone = requested.get();
-      if (!LABEL_VALUE.matcher(zone).matches()) {
-        throw new IllegalArgumentException(
-            "Annotation "
-                + Constants.ANNOTATION_ZONE
-                + " must be a valid label value, but is: "
-                + zone);
-      }
-      rememberPin(uid, zone, now);
-      return zone;
-    }
-    List<String> zones = configuredZones();
-    if (zones.isEmpty()) {
+    String topologyKey = topologyKey();
+    if (!isValidLabelKey(topologyKey)) {
       throw new IllegalArgumentException(
-          "No zone to pin to, set " + ZONE_PINNING_ZONES.getKey() + " or the annotation.");
+          ZONE_PINNING_TOPOLOGY_KEY.getKey()
+              + " must be a valid label key, but is: "
+              + topologyKey);
     }
-    Map<String, Long> pinned = new HashMap<>();
-    Set<String> cachedPins = new HashSet<>();
+    synchronized (CHOOSE_LOCK) {
+      // On every path, so that the pins of the annotation-only mode expire as well
+      RECENT_PINS.values().removeIf(pin -> pin.pinnedAt().plus(RECENT_PIN_TTL).isBefore(now));
+      Optional<String> requested = annotatedZone(app);
+      if (requested.isPresent()) {
+        checkLabelValue(requested.get(), "Annotation " + Constants.ANNOTATION_ZONE);
+        rememberPin(app, requested.get(), now);
+        return requested;
+      }
+      Set<String> selected = selectedZones(app, topologyKey);
+      if (selected.size() > 1) {
+        return Optional.empty();
+      }
+      if (selected.size() == 1) {
+        String zone = selected.iterator().next();
+        checkLabelValue(zone, "The node selector on " + topologyKey + " in sparkConf");
+        rememberPin(app, zone, now);
+        return Optional.of(zone);
+      }
+      List<String> zones = configuredZones();
+      if (zones.isEmpty()) {
+        return Optional.empty();
+      }
+      zones.forEach(zone -> checkLabelValue(zone, "Each zone of " + ZONE_PINNING_ZONES.getKey()));
+      String zone = leastLoadedZone(app, zones, otherApps, now);
+      rememberPin(app, zone, now);
+      return Optional.of(zone);
+    }
+  }
+
+  private static String leastLoadedZone(
+      final SparkApplication app,
+      final List<String> zones,
+      final Stream<SparkApplication> otherApps,
+      final Instant now) {
+    String uid = app.getMetadata().getUid();
+    // The zone and the attempt of each other application which the cache shows pinned
+    Map<String, RecentPin> cachedPins = new HashMap<>();
+    Set<String> activeCachedPins = new HashSet<>();
     otherApps
         .filter(other -> !Objects.equals(uid, other.getMetadata().getUid()))
         .forEach(
@@ -176,17 +225,25 @@ public final class ZonePinningUtils {
                 currentAttemptZone(other)
                     .ifPresent(
                         zone -> {
-                          cachedPins.add(other.getMetadata().getUid());
+                          String otherUid = other.getMetadata().getUid();
+                          cachedPins.put(otherUid, new RecentPin(zone, attemptId(other), now));
                           if (isActive(other)) {
-                            pinned.merge(zone, 1L, Long::sum);
+                            activeCachedPins.add(otherUid);
                           }
                         }));
+    // A recent pin is forgotten once the cache shows its attempt or a later one pinned, so that
+    // the cache, rather than both, counts it then.
     RECENT_PINS
         .entrySet()
         .removeIf(
-            entry ->
-                cachedPins.contains(entry.getKey())
-                    || entry.getValue().pinnedAt().plus(RECENT_PIN_TTL).isBefore(now));
+            entry -> {
+              RecentPin cached = cachedPins.get(entry.getKey());
+              return cached != null && cached.attemptId() >= entry.getValue().attemptId();
+            });
+    Map<String, Long> pinned = new HashMap<>();
+    activeCachedPins.stream()
+        .filter(otherUid -> !RECENT_PINS.containsKey(otherUid))
+        .forEach(otherUid -> pinned.merge(cachedPins.get(otherUid).zone(), 1L, Long::sum));
     RECENT_PINS.forEach(
         (otherUid, pin) -> {
           if (!Objects.equals(uid, otherUid)) {
@@ -197,9 +254,7 @@ public final class ZonePinningUtils {
     List<String> leastLoaded =
         zones.stream().filter(zone -> pinned.getOrDefault(zone, 0L) == fewest).toList();
     int index = (int) Math.floorMod(TIE_BREAKER.getAndIncrement(), (long) leastLoaded.size());
-    String zone = leastLoaded.get(index);
-    rememberPin(uid, zone, now);
-    return zone;
+    return leastLoaded.get(index);
   }
 
   /** Forgets the zones chosen recently, for tests. */
@@ -208,9 +263,16 @@ public final class ZonePinningUtils {
     TIE_BREAKER.set(0);
   }
 
-  private static void rememberPin(final String uid, final String zone, final Instant now) {
+  /** Returns the number of the zones chosen recently which are remembered, for tests. */
+  static int recentPinCount() {
+    return RECENT_PINS.size();
+  }
+
+  private static void rememberPin(
+      final SparkApplication app, final String zone, final Instant now) {
+    String uid = app.getMetadata().getUid();
     if (uid != null) {
-      RECENT_PINS.put(uid, new RecentPin(zone, now));
+      RECENT_PINS.put(uid, new RecentPin(zone, attemptId(app), now));
     }
   }
 
@@ -228,7 +290,7 @@ public final class ZonePinningUtils {
       return Map.of();
     }
     Map<String, String> overrides = new HashMap<>();
-    String topologyKey = ZONE_PINNING_TOPOLOGY_KEY.getValue().trim();
+    String topologyKey = topologyKey();
     overrides.put(DRIVER_NODE_SELECTOR_PREFIX + topologyKey, zone.get());
     overrides.put(EXECUTOR_NODE_SELECTOR_PREFIX + topologyKey, zone.get());
     Map<String, String> appConf = app.getSpec().getSparkConf();
@@ -263,7 +325,15 @@ public final class ZonePinningUtils {
     return conf;
   }
 
-  private static Optional<String> requestedZone(final SparkApplication app) {
+  private static String topologyKey() {
+    return ZONE_PINNING_TOPOLOGY_KEY.getValue().trim();
+  }
+
+  private static boolean isQueued(final SparkApplication app) {
+    return KUEUE_ENABLED.getValue() && KueueWorkloadFactory.hasQueueName(app);
+  }
+
+  private static Optional<String> annotatedZone(final SparkApplication app) {
     Map<String, String> annotations = app.getMetadata().getAnnotations();
     if (annotations == null) {
       return Optional.empty();
@@ -273,11 +343,56 @@ public final class ZonePinningUtils {
         .filter(StringUtils::isNotEmpty);
   }
 
+  /**
+   * Returns the zones which the driver and the executors of the application select themselves,
+   * with a node selector on the topology key in its sparkConf. Like Spark, a role-specific selector
+   * wins over the one for both roles.
+   *
+   * @return The distinct zones, empty if the application selects none.
+   */
+  private static Set<String> selectedZones(final SparkApplication app, final String topologyKey) {
+    Map<String, String> conf = app.getSpec().getSparkConf();
+    if (conf == null) {
+      return Set.of();
+    }
+    String both = conf.get(NODE_SELECTOR_PREFIX + topologyKey);
+    return Stream.of(
+            conf.getOrDefault(DRIVER_NODE_SELECTOR_PREFIX + topologyKey, both),
+            conf.getOrDefault(EXECUTOR_NODE_SELECTOR_PREFIX + topologyKey, both))
+        .filter(Objects::nonNull)
+        .map(String::trim)
+        .collect(Collectors.toSet());
+  }
+
+  private static void checkLabelValue(final String zone, final String source) {
+    if (!LABEL_VALUE.matcher(zone).matches()) {
+      throw new IllegalArgumentException(
+          source + " must be a valid label value, but is: " + zone);
+    }
+  }
+
+  private static boolean isValidLabelKey(final String key) {
+    int slash = key.indexOf('/');
+    return LABEL_KEY.matcher(key).matches() && slash <= MAX_LABEL_KEY_PREFIX_LENGTH;
+  }
+
+  private static long attemptId(final SparkApplication app) {
+    ApplicationStatus status = app.getStatus();
+    if (status == null || status.getCurrentAttemptSummary() == null) {
+      return 0L;
+    }
+    return status.getCurrentAttemptSummary().getAttemptInfo().getId();
+  }
+
+  /** An application whose driver and executors are running or about to, not released. */
   private static boolean isActive(final SparkApplication app) {
     ApplicationStatus status = app.getStatus();
-    return status != null
-        && status.getCurrentState() != null
-        && status.getCurrentState().getCurrentStateSummary() != null
-        && !status.getCurrentState().getCurrentStateSummary().isTerminated();
+    if (status == null
+        || status.getCurrentState() == null
+        || status.getCurrentState().getCurrentStateSummary() == null) {
+      return false;
+    }
+    ApplicationStateSummary summary = status.getCurrentState().getCurrentStateSummary();
+    return !summary.isTerminated() && summary != ApplicationStateSummary.Suspended;
   }
 }

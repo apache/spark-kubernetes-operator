@@ -131,7 +131,6 @@ public final class SparkAppResourceSpecFactory {
               confOverrides.put("spark.kubernetes.executor.label." + k, v);
             });
     confOverrides.put("spark.kubernetes.namespace", app.getMetadata().getNamespace());
-    confOverrides.putAll(ZonePinningUtils.sparkConfOverrides(app));
     if (app.getSpec().getSparkConf().containsKey("spark.app.name")) {
       confOverrides.put("spark.app.name", app.getMetadata().getName());
     }
@@ -143,6 +142,8 @@ public final class SparkAppResourceSpecFactory {
         getOrCreateLocalFileForSpec(
             app, confOverrides, app.getSpec().getExecutorSpec(),
             EXECUTOR_SPARK_TEMPLATE_FILE_PROP_KEY, "-executor-"));
+    // After the pod template files, so that a zone conf never replaces the operator's temp file
+    ZonePinningUtils.sparkConfOverrides(app).forEach(confOverrides::putIfAbsent);
     return confOverrides;
   }
 

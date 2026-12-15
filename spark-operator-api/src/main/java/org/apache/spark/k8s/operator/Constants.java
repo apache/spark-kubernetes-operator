@@ -59,7 +59,8 @@ public final class Constants {
 
   /**
    * The annotation which pins every attempt of a SparkApplication to the given topology zone,
-   * whether or not `spark.kubernetes.operator.zonePinning.zones` is set.
+   * whether or not `spark.kubernetes.operator.zonePinning.zones` is set. It is ignored for a
+   * SparkApplication queued through Kueue, which decides the placement of a queued application.
    */
   public static final String ANNOTATION_ZONE = "spark.operator/zone";
 

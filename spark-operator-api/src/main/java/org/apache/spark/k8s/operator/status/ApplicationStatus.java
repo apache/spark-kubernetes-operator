@@ -253,7 +253,7 @@ public class ApplicationStatus
    *
    * @param zone The zone which the driver and executors of the current attempt are pinned to.
    * @return An updated ApplicationStatus object.
-   * @since 1.1.0
+   * @since 1.2.0
    */
   public ApplicationStatus pinCurrentAttemptToZone(String zone) {
     return new ApplicationStatus(
