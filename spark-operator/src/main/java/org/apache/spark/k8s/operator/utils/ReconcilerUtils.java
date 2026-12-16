@@ -27,6 +27,7 @@ import static java.net.HttpURLConnection.HTTP_INTERNAL_ERROR;
 import static java.net.HttpURLConnection.HTTP_NOT_FOUND;
 import static java.net.HttpURLConnection.HTTP_UNAVAILABLE;
 import static org.apache.spark.k8s.operator.config.SparkOperatorConf.API_SECONDARY_RESOURCE_CREATE_MAX_ATTEMPTS;
+import static org.apache.spark.k8s.operator.config.SparkOperatorConf.API_SECONDARY_RESOURCE_CREATE_MAX_BLOCKING_DELAY_MILLIS;
 import static org.apache.spark.k8s.operator.config.SparkOperatorConf.RECONCILER_FOREGROUND_REQUEST_TIMEOUT_SECONDS;
 import static org.apache.spark.k8s.operator.utils.ModelUtils.buildOwnerReferenceTo;
 import static org.apache.spark.k8s.operator.utils.SparkExceptionUtils.isConflictForExistingResource;
@@ -34,6 +35,7 @@ import static org.apache.spark.k8s.operator.utils.SparkExceptionUtils.isConflict
 import java.security.cert.CertPathBuilderException;
 import java.security.cert.CertPathValidatorException;
 import java.security.cert.CertificateException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -135,15 +137,61 @@ public final class ReconcilerUtils {
    * @return An Optional containing the created or existing resource.
    * @throws KubernetesClientException if the API server refused the read, or if the resource
    *     could not be created.
+   * @throws SecondaryResourceBackoffException if a retry needs a longer wait than the reconciler
+   *     should block its thread for, or if a previously parked retry is not due yet; the caller
+   *     must requeue instead of treating this as a failure.
    */
   public static <T extends HasMetadata> Optional<T> getOrCreateSecondaryResource(
       final KubernetesClient client, final T resource) {
+    return getOrCreateSecondaryResource(client, resource, null);
+  }
+
+  /**
+   * Gets an existing secondary resource or creates it if it does not exist, scoping parked retry
+   * tracking to the given primary owner resource and its current attempt.
+   *
+   * @param client The KubernetesClient.
+   * @param resource The desired resource to get or create.
+   * @param owner The primary resource that owns this secondary resource, or {@code null} to fall
+   *     back to the resource's owner references.
+   * @param <T> The type of the resource, extending HasMetadata.
+   * @return An Optional containing the created or existing resource.
+   * @throws KubernetesClientException if the API server refused the read, or if the resource
+   *     could not be created.
+   * @throws SecondaryResourceBackoffException if a retry needs a longer wait than the reconciler
+   *     should block its thread for, or if a previously parked retry is not due yet; the caller
+   *     must requeue instead of treating this as a failure.
+   */
+  public static <T extends HasMetadata> Optional<T> getOrCreateSecondaryResource(
+      final KubernetesClient client,
+      final T resource,
+      final BaseResource<?, ?, ?, ?, ?> owner) {
+    return getOrCreateSecondaryResource(
+        client, resource, owner, SecondaryResourceRetryTracker.DEFAULT);
+  }
+
+  static <T extends HasMetadata> Optional<T> getOrCreateSecondaryResource(
+      final KubernetesClient client,
+      final T resource,
+      final BaseResource<?, ?, ?, ?, ?> owner,
+      final SecondaryResourceRetryTracker retryTracker) {
+    SecondaryResourceRetryTracker.ResourceKey retryKey =
+        SecondaryResourceRetryTracker.keyOf(resource, owner);
+    SecondaryResourceRetryTracker.TakeResult takeResult = retryTracker.takeIfDue(retryKey);
+    if (!takeResult.isDue()) {
+      throw new SecondaryResourceBackoffException(
+          resource,
+          takeResult.remaining(),
+          takeResult.responseCode(),
+          takeResult.attemptCount(),
+          takeResult.maxAttempts());
+    }
     Optional<T> current = getResourceStrictly(client, resource);
     if (current.isEmpty()) {
       // Adding retry logic to overcome known k8s issue:
       // https://github.com/kubernetes/kubernetes/issues/67761
       long maxAttempts = API_SECONDARY_RESOURCE_CREATE_MAX_ATTEMPTS.getValue();
-      long attemptCount = 1;
+      long attemptCount = takeResult.attemptCount();
       while (true) {
         try {
           current = Optional.ofNullable(client.resource(resource).create());
@@ -179,7 +227,16 @@ public final class ReconcilerUtils {
             throw e;
           }
           if (shouldBackoffBeforeRetry(e)) {
-            BackoffUtils.backoffSleep(e, attemptCount, maxAttempts);
+            long delayMillis =
+                BackoffUtils.computeDelayMillis(BackoffUtils.getRetryAfterMillis(e), attemptCount);
+            long maxBlockingDelayMillis =
+                API_SECONDARY_RESOURCE_CREATE_MAX_BLOCKING_DELAY_MILLIS.getValue();
+            if (delayMillis > maxBlockingDelayMillis) {
+              retryTracker.record(retryKey, attemptCount, maxAttempts, delayMillis, e.getCode());
+              throw new SecondaryResourceBackoffException(
+                  resource, Duration.ofMillis(delayMillis), attemptCount, maxAttempts, e);
+            }
+            BackoffUtils.backoffSleep(delayMillis, e, attemptCount, maxAttempts);
           }
         }
       }

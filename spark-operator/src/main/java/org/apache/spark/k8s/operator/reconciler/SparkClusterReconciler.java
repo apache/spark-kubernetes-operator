@@ -52,6 +52,7 @@ import org.apache.spark.k8s.operator.reconciler.reconcilesteps.*;
 import org.apache.spark.k8s.operator.utils.EventUtils;
 import org.apache.spark.k8s.operator.utils.LoggingUtils;
 import org.apache.spark.k8s.operator.utils.ReconcilerUtils;
+import org.apache.spark.k8s.operator.utils.SecondaryResourceRetryTracker;
 import org.apache.spark.k8s.operator.utils.SparkClusterStatusRecorder;
 
 /**
@@ -240,6 +241,7 @@ public class SparkClusterReconciler implements Reconciler<SparkCluster>, Cleaner
       trackedMDC.reset();
     }
     sparkClusterStatusRecorder.removeCachedStatus(sparkCluster);
+    SecondaryResourceRetryTracker.clearFor(sparkCluster);
     return DeleteControl.defaultDelete();
   }
 }

@@ -49,6 +49,7 @@ import org.apache.spark.k8s.operator.status.ClusterStatus;
 import org.apache.spark.k8s.operator.status.SuspendReason;
 import org.apache.spark.k8s.operator.utils.EventUtils;
 import org.apache.spark.k8s.operator.utils.ReconcilerUtils;
+import org.apache.spark.k8s.operator.utils.SecondaryResourceRetryTracker;
 import org.apache.spark.k8s.operator.utils.SparkClusterStatusRecorder;
 
 /** Request cluster master and its resources when starting an attempt. */
@@ -102,6 +103,14 @@ public final class ClusterInitStep extends ClusterReconcileStep {
       if (restartTime.isAfter(now)) {
         return completeAndRequeueAfter(Duration.between(now, restartTime));
       }
+    }
+    Optional<Duration> remainingBackoff =
+        SecondaryResourceRetryTracker.remainingBackoffFor(cluster);
+    if (remainingBackoff.isPresent()) {
+      log.debug(
+          "Parked secondary resource creation retry is not due yet, requeueing in {}.",
+          remainingBackoff.get());
+      return completeAndRequeueAfter(remainingBackoff.get());
     }
     try {
       Optional<ReconcileProgress> kueueHold = holdForKueueAdmission(context, cluster);

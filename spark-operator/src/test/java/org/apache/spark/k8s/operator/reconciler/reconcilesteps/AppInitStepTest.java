@@ -23,6 +23,7 @@ import static org.apache.spark.k8s.operator.utils.Utils.driverLabels;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
@@ -99,6 +100,7 @@ import org.apache.spark.k8s.operator.status.ApplicationState;
 import org.apache.spark.k8s.operator.status.ApplicationStateSummary;
 import org.apache.spark.k8s.operator.status.ApplicationStatus;
 import org.apache.spark.k8s.operator.utils.EventUtils;
+import org.apache.spark.k8s.operator.utils.SecondaryResourceRetryTracker;
 import org.apache.spark.k8s.operator.utils.SparkAppStatusRecorder;
 import org.apache.spark.k8s.operator.utils.TestUtils;
 
@@ -364,6 +366,120 @@ class AppInitStepTest {
     Assertions.assertEquals(
         ApplicationStateSummary.DriverRequested,
         application.getStatus().getCurrentState().getCurrentStateSummary());
+  }
+
+  @Test
+  void driverCreationBackoffAboveThresholdIsParkedNotFailed() {
+    // A Retry-After this long exceeds the default blocking threshold (see
+    // SparkOperatorConf.API_SECONDARY_RESOURCE_CREATE_MAX_BLOCKING_DELAY_MILLIS), so the
+    // reconciler must requeue instead of blocking the thread and instead of failing the
+    // application with the terminal SchedulingFailure.
+    AppInitStep appInitStep = new AppInitStep();
+    SparkAppContext mockContext = mock(SparkAppContext.class);
+    SparkAppStatusRecorder recorder = mock(SparkAppStatusRecorder.class);
+    SparkApplication application = new SparkApplication();
+    application.setMetadata(
+        new ObjectMetaBuilder()
+            .withName("sparkapp-backoff-park")
+            .withNamespace("default")
+            .withUid("app-uid-driver-backoff-park")
+            .build());
+    Pod uniqueDriverPod =
+        new PodBuilder(driverPodSpec)
+            .editMetadata()
+            .withName("driver-pod-backoff-park")
+            .endMetadata()
+            .build();
+    KubernetesClient failingClient = mock(KubernetesClient.class, RETURNS_DEEP_STUBS);
+    when(failingClient.resource(uniqueDriverPod).get()).thenReturn(null);
+    when(failingClient.resource(uniqueDriverPod).create()).thenThrow(TestUtils.tooManyRequests(5));
+    when(mockContext.getResource()).thenReturn(application);
+    when(mockContext.getClient()).thenReturn(failingClient);
+    when(mockContext.getEventRecorder()).thenReturn(eventRecorder);
+    when(mockContext.getDriverPreResourcesSpec()).thenReturn(List.of());
+    when(mockContext.getDriverPodSpec()).thenReturn(uniqueDriverPod);
+
+    try {
+      ReconcileProgress progress = appInitStep.reconcile(mockContext, recorder);
+
+      Assertions.assertTrue(progress.isRequeue());
+      Assertions.assertTrue(progress.getRequeueAfterDuration().toMillis() >= 5000L);
+      verify(mockContext, never()).getDriverResourcesSpec();
+      verifyNoInteractions(recorder);
+      verifyNoInteractions(eventRecorder);
+      Assertions.assertEquals(
+          ApplicationStateSummary.Submitted,
+          application.getStatus().getCurrentState().getCurrentStateSummary());
+    } finally {
+      SecondaryResourceRetryTracker.clearFor(application);
+    }
+  }
+
+  @Test
+  void earlyReconcileWhileParkedBackoffIsNotDueSkipsApiCalls() {
+    AppInitStep appInitStep = new AppInitStep();
+    SparkAppContext mockContext = mock(SparkAppContext.class);
+    SparkAppStatusRecorder recorder = mock(SparkAppStatusRecorder.class);
+    SparkApplication application = new SparkApplication();
+    application.setMetadata(
+        new ObjectMetaBuilder()
+            .withName("sparkapp-early-reconcile")
+            .withNamespace("default")
+            .withUid("app-uid-early-reconcile")
+            .build());
+    Pod uniqueDriverPod =
+        new PodBuilder(driverPodSpec)
+            .editMetadata()
+            .withName("driver-pod-early-reconcile")
+            .withUid("driver-pod-early-reconcile-uid")
+            .endMetadata()
+            .build();
+    ConfigMap uniquePreConfigMap =
+        new ConfigMapBuilder(preResourceConfigMapSpec)
+            .editMetadata()
+            .withName("pre-cm-early-reconcile")
+            .endMetadata()
+            .build();
+    ConfigMap uniqueDriverConfigMap =
+        new ConfigMapBuilder(resourceConfigMapSpec)
+            .editMetadata()
+            .withName("driver-cm-early-reconcile")
+            .endMetadata()
+            .build();
+
+    KubernetesClient mockClient = mock(KubernetesClient.class, RETURNS_DEEP_STUBS);
+    when(mockClient.resource(uniquePreConfigMap).get()).thenReturn(uniquePreConfigMap);
+    when(mockClient.resource(uniqueDriverPod).get()).thenReturn(uniqueDriverPod);
+    when(mockClient.resource(uniqueDriverConfigMap).get()).thenReturn(null);
+    when(mockClient.resource(uniqueDriverConfigMap).create())
+        .thenThrow(TestUtils.tooManyRequests(5));
+    when(mockContext.getResource()).thenReturn(application);
+    when(mockContext.getClient()).thenReturn(mockClient);
+    when(mockContext.getEventRecorder()).thenReturn(eventRecorder);
+    when(mockContext.getDriverPreResourcesSpec()).thenReturn(List.of(uniquePreConfigMap));
+    when(mockContext.getDriverPodSpec()).thenReturn(uniqueDriverPod);
+    when(mockContext.getDriverResourcesSpec()).thenReturn(List.of(uniqueDriverConfigMap));
+
+    try {
+      ReconcileProgress first = appInitStep.reconcile(mockContext, recorder);
+      Assertions.assertTrue(first.isRequeue());
+      Assertions.assertTrue(first.getRequeueAfterDuration().toMillis() >= 5000L);
+
+      // Simulate an early reconcile (e.g. from a driver pod event) arriving before the parked
+      // retry is due. It must requeue for the remaining time without sending any API requests.
+      clearInvocations(mockClient);
+      ReconcileProgress early = appInitStep.reconcile(mockContext, recorder);
+
+      Assertions.assertTrue(early.isRequeue());
+      Assertions.assertTrue(early.getRequeueAfterDuration().toMillis() > 0L);
+      Assertions.assertTrue(
+          early.getRequeueAfterDuration().compareTo(first.getRequeueAfterDuration()) <= 0);
+      verifyNoInteractions(mockClient);
+      verifyNoInteractions(recorder);
+      verifyNoInteractions(eventRecorder);
+    } finally {
+      SecondaryResourceRetryTracker.clearFor(application);
+    }
   }
 
   @Test

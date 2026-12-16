@@ -57,6 +57,7 @@ import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientException;
 import lombok.extern.slf4j.Slf4j;
 
+import org.apache.spark.k8s.operator.BaseResource;
 import org.apache.spark.k8s.operator.Constants;
 import org.apache.spark.k8s.operator.client.KubernetesClientFactory;
 import org.apache.spark.k8s.operator.context.BaseContext;
@@ -73,6 +74,8 @@ import org.apache.spark.k8s.operator.reconciler.ReconcileProgress;
 import org.apache.spark.k8s.operator.utils.EventUtils;
 import org.apache.spark.k8s.operator.utils.ModelUtils;
 import org.apache.spark.k8s.operator.utils.ReconcilerUtils;
+import org.apache.spark.k8s.operator.utils.SecondaryResourceBackoffException;
+import org.apache.spark.k8s.operator.utils.SecondaryResourceRetryTracker;
 
 /** Utilities to create, check and release Kueue Workloads. */
 @Slf4j
@@ -146,9 +149,19 @@ public final class KueueWorkloadUtils {
    * @throws KubernetesClientException if the Workload cannot be created, or a stale Workload cannot
    *     be deleted. Unlike {@link #releaseWorkload}, this is not swallowed so that the resource is
    *     not created until the stale Workload is gone.
+   * @throws SecondaryResourceBackoffException if retrying the Workload creation requires a longer
+   *     wait than the reconciler should block its thread for, or if a previously parked retry is
+   *     not due yet.
    */
   public static AdmissionResponse requestAdmission(
       final KubernetesClient client, final Workload desired) {
+    return requestAdmission(client, desired, null);
+  }
+
+  static AdmissionResponse requestAdmission(
+      final KubernetesClient client,
+      final Workload desired,
+      final BaseResource<?, ?, ?, ?, ?> owner) {
     KueueWorkloadPriority.setPriority(client, desired);
     String podSetsHash = hashPodSets(desired);
     Map<String, String> desiredAnnotations = new HashMap<>();
@@ -157,7 +170,8 @@ public final class KueueWorkloadUtils {
     }
     desiredAnnotations.put(ANNOTATION_POD_SETS_HASH, podSetsHash);
     desired.getMetadata().setAnnotations(desiredAnnotations);
-    Optional<Workload> current = ReconcilerUtils.getOrCreateSecondaryResource(client, desired);
+    Optional<Workload> current =
+        ReconcilerUtils.getOrCreateSecondaryResource(client, desired, owner);
     if (current.isEmpty()) {
       throw new IllegalStateException(
           "Failed to request Kueue Workload with name: " + desired.getMetadata().getName());
@@ -306,9 +320,22 @@ public final class KueueWorkloadUtils {
    */
   public static Optional<ReconcileProgress> holdForAdmission(
       final BaseContext<?> context, final Workload desired, final String requested) {
+    Optional<Duration> remainingBackoff =
+        SecondaryResourceRetryTracker.remainingBackoffFor(context.getResource());
+    if (remainingBackoff.isPresent()) {
+      log.debug(
+          "Parked Kueue Workload creation retry is not due yet, requeueing in {}.",
+          remainingBackoff.get());
+      return Optional.of(ReconcileProgress.completeAndRequeueAfter(remainingBackoff.get()));
+    }
     AdmissionResponse admission;
     try {
-      admission = requestAdmission(context.getClient(), desired);
+      admission = requestAdmission(context.getClient(), desired, context.getResource());
+    } catch (SecondaryResourceBackoffException e) {
+      log.info(
+          "Parking retry of Kueue Workload creation instead of blocking the reconciler thread. {}",
+          e.getMessage());
+      return Optional.of(ReconcileProgress.completeAndRequeueAfter(e.getRequeueAfter()));
     } catch (KubernetesClientException e) {
       return Optional.of(retryAfterRequestFailure(context, e, "Failed to request Kueue admission"));
     } catch (IllegalStateException e) {

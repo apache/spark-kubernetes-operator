@@ -928,6 +928,25 @@ public final class SparkOperatorConf {
           .defaultValue(500L)
           .build();
 
+  /**
+   * Maximum backoff delay (in milliseconds) the reconciler still blocks a thread for with
+   * Thread.sleep when creating secondary resources. Short delays at or below this threshold are
+   * slept in place, since parking them would cost more in reconcile-queue latency than the wait
+   * they would save; longer delays above this threshold are requeued instead of blocking a
+   * reconciler thread.
+   */
+  public static final ConfigOption<Long> API_SECONDARY_RESOURCE_CREATE_MAX_BLOCKING_DELAY_MILLIS =
+      ConfigOption.<Long>builder()
+          .key("spark.kubernetes.operator.api.secondaryResourceCreateMaxBlockingDelayMillis")
+          .enableDynamicOverride(false)
+          .description(
+              "Maximum backoff delay (in milliseconds) the reconciler still blocks a thread "
+                  + "for with Thread.sleep when creating secondary resources for Spark "
+                  + "application. A delay above this is requeued instead of blocked on.")
+          .typeParameterClass(Long.class)
+          .defaultValue(3000L)
+          .build();
+
   private SparkOperatorConf() {}
 
   /**
