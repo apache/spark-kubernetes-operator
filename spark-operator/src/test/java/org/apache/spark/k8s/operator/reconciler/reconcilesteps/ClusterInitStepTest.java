@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -110,6 +111,7 @@ import org.apache.spark.k8s.operator.status.ClusterStateSummary;
 import org.apache.spark.k8s.operator.status.ClusterStatus;
 import org.apache.spark.k8s.operator.status.SuspendReason;
 import org.apache.spark.k8s.operator.utils.EventUtils;
+import org.apache.spark.k8s.operator.utils.SecondaryResourceRetryTracker;
 import org.apache.spark.k8s.operator.utils.SparkClusterStatusRecorder;
 import org.apache.spark.k8s.operator.utils.TestUtils;
 
@@ -1419,6 +1421,55 @@ class ClusterInitStepTest {
     flavor.setSpec(
         ResourceFlavorSpec.builder().nodeLabels(nodeLabels).tolerations(tolerations).build());
     return flavor;
+  }
+
+  @Test
+  void kueueWorkloadCreationBackoffAboveThresholdIsParkedNotFailed() {
+    ClusterInitStep clusterInitStep = new ClusterInitStep();
+    SparkClusterContext mockContext = mock(SparkClusterContext.class);
+    SparkClusterStatusRecorder recorder = mock(SparkClusterStatusRecorder.class);
+    SparkCluster cluster = buildKueueCluster();
+    cluster.getMetadata().setName("cluster-backoff-park");
+    cluster.getMetadata().setUid("cluster-uid-backoff-park");
+    KubernetesClient failingClient = mock(KubernetesClient.class, RETURNS_DEEP_STUBS);
+    when(failingClient.scheduling().v1().priorityClasses().list())
+        .thenReturn(new PriorityClassList());
+    when(failingClient.resource(any(StatefulSet.class)).get()).thenReturn(null);
+    when(failingClient.resource(any(Workload.class)).get()).thenReturn(null);
+    when(failingClient.resource(any(Workload.class)).create())
+        .thenThrow(TestUtils.tooManyRequests(5));
+    when(mockContext.getResource()).thenReturn(cluster);
+    when(mockContext.getClient()).thenReturn(failingClient);
+    when(mockContext.getEventRecorder()).thenReturn(eventRecorder);
+    when(mockContext.getMasterStatefulSetSpec())
+        .thenReturn(statefulSet("cluster-backoff-park-master"));
+
+    try {
+      ReconcileProgress progress = clusterInitStep.reconcile(mockContext, recorder);
+
+      Assertions.assertTrue(progress.isRequeue());
+      Assertions.assertTrue(progress.getRequeueAfterDuration().toMillis() >= 5000L);
+      verifyNoInteractions(recorder);
+      verifyNoInteractions(eventRecorder);
+      Assertions.assertEquals(
+          ClusterStateSummary.Submitted,
+          cluster.getStatus().getCurrentState().getCurrentStateSummary());
+
+      // An early reconcile before the parked retry is due skips all API calls and requeues for
+      // the remaining time.
+      clearInvocations(failingClient);
+      ReconcileProgress early = clusterInitStep.reconcile(mockContext, recorder);
+
+      Assertions.assertTrue(early.isRequeue());
+      Assertions.assertTrue(early.getRequeueAfterDuration().toMillis() > 0L);
+      Assertions.assertTrue(
+          early.getRequeueAfterDuration().compareTo(progress.getRequeueAfterDuration()) <= 0);
+      verifyNoInteractions(failingClient);
+      verifyNoInteractions(recorder);
+      verifyNoInteractions(eventRecorder);
+    } finally {
+      SecondaryResourceRetryTracker.clearFor(cluster);
+    }
   }
 
   private SparkCluster buildKueueCluster() {

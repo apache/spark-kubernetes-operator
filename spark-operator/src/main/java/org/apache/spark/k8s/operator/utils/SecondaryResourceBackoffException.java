@@ -26,18 +26,18 @@ import io.fabric8.kubernetes.client.KubernetesClientException;
 import lombok.Getter;
 
 /**
- * Signals that {@link ReconcilerUtils#getOrCreateSecondaryResource} needs to wait longer than the
- * reconciler should block a thread for before retrying resource creation. Callers must catch this
- * ahead of any broader {@code catch (Exception e)} and requeue the reconcile after the delay
- * carried by this exception instead of treating it as a failure.
+ * Thrown by {@link ReconcilerUtils#getOrCreateSecondaryResource} when a retryable create failure
+ * requires a backoff delay longer than {@code
+ * spark.kubernetes.operator.api.secondaryResourceCreateMaxBlockingDelayMillis}, or when a reconcile
+ * arrives before a previously parked retry is due. Rather than blocking the reconciler thread with
+ * {@link Thread#sleep} for the duration of the wait (which starves other resources sharing the
+ * fixed reconciler pool), the caller is expected to requeue the reconciliation after {@link
+ * #getRequeueAfter()}.
  */
 @Getter
 public final class SecondaryResourceBackoffException extends RuntimeException {
 
-  private final HasMetadata resource;
   private final Duration requeueAfter;
-  private final long attemptCount;
-  private final long maxAttempts;
 
   SecondaryResourceBackoffException(
       HasMetadata resource,
@@ -46,21 +46,39 @@ public final class SecondaryResourceBackoffException extends RuntimeException {
       long maxAttempts,
       KubernetesClientException cause) {
     super(
-        "Backing off "
-            + requeueAfter
-            + " before retrying creation of resource with kind: "
-            + resource.getKind()
-            + ", name: "
-            + resource.getMetadata().getName()
-            + " (attempt "
-            + attemptCount
-            + "/"
-            + maxAttempts
-            + ")",
+        buildMessage(resource, requeueAfter, cause.getCode(), attemptCount, maxAttempts),
         cause);
-    this.resource = resource;
     this.requeueAfter = requeueAfter;
-    this.attemptCount = attemptCount;
-    this.maxAttempts = maxAttempts;
+  }
+
+  SecondaryResourceBackoffException(
+      HasMetadata resource,
+      Duration requeueAfter,
+      int responseCode,
+      long attemptCount,
+      long maxAttempts) {
+    super(buildMessage(resource, requeueAfter, responseCode, attemptCount, maxAttempts));
+    this.requeueAfter = requeueAfter;
+  }
+
+  private static String buildMessage(
+      HasMetadata resource,
+      Duration requeueAfter,
+      int responseCode,
+      long attemptCount,
+      long maxAttempts) {
+    return "Backing off "
+        + requeueAfter
+        + " before retrying creation of resource with kind: "
+        + resource.getKind()
+        + ", name: "
+        + resource.getMetadata().getName()
+        + " (responseCode: "
+        + responseCode
+        + ", attempt "
+        + attemptCount
+        + "/"
+        + maxAttempts
+        + ")";
   }
 }

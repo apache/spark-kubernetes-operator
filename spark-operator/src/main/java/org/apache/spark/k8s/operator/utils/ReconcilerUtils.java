@@ -138,21 +138,63 @@ public final class ReconcilerUtils {
    * @throws KubernetesClientException if the API server refused the read, or if the resource
    *     could not be created.
    * @throws SecondaryResourceBackoffException if a retry needs a longer wait than the reconciler
-   *     should block its thread for; the caller must requeue instead of treating this as a
-   *     failure.
+   *     should block its thread for, or if a previously parked retry is not due yet; the caller
+   *     must requeue instead of treating this as a failure.
    */
   public static <T extends HasMetadata> Optional<T> getOrCreateSecondaryResource(
       final KubernetesClient client, final T resource) {
+    return getOrCreateSecondaryResource(client, resource, null);
+  }
+
+  /**
+   * Gets an existing secondary resource or creates it if it does not exist, scoping parked retry
+   * tracking to the given primary owner resource and its current attempt.
+   *
+   * @param client The KubernetesClient.
+   * @param resource The desired resource to get or create.
+   * @param owner The primary resource that owns this secondary resource, or {@code null} to fall
+   *     back to the resource's owner references.
+   * @param <T> The type of the resource, extending HasMetadata.
+   * @return An Optional containing the created or existing resource.
+   * @throws KubernetesClientException if the API server refused the read, or if the resource
+   *     could not be created.
+   * @throws SecondaryResourceBackoffException if a retry needs a longer wait than the reconciler
+   *     should block its thread for, or if a previously parked retry is not due yet; the caller
+   *     must requeue instead of treating this as a failure.
+   */
+  public static <T extends HasMetadata> Optional<T> getOrCreateSecondaryResource(
+      final KubernetesClient client,
+      final T resource,
+      final BaseResource<?, ?, ?, ?, ?> owner) {
+    return getOrCreateSecondaryResource(
+        client, resource, owner, SecondaryResourceRetryTracker.DEFAULT);
+  }
+
+  static <T extends HasMetadata> Optional<T> getOrCreateSecondaryResource(
+      final KubernetesClient client,
+      final T resource,
+      final BaseResource<?, ?, ?, ?, ?> owner,
+      final SecondaryResourceRetryTracker retryTracker) {
+    SecondaryResourceRetryTracker.ResourceKey retryKey =
+        SecondaryResourceRetryTracker.keyOf(resource, owner);
+    SecondaryResourceRetryTracker.TakeResult takeResult = retryTracker.takeIfDue(retryKey);
+    if (!takeResult.isDue()) {
+      throw new SecondaryResourceBackoffException(
+          resource,
+          takeResult.remaining(),
+          takeResult.responseCode(),
+          takeResult.attemptCount(),
+          takeResult.maxAttempts());
+    }
     Optional<T> current = getResourceStrictly(client, resource);
     if (current.isEmpty()) {
       // Adding retry logic to overcome known k8s issue:
       // https://github.com/kubernetes/kubernetes/issues/67761
       long maxAttempts = API_SECONDARY_RESOURCE_CREATE_MAX_ATTEMPTS.getValue();
-      long attemptCount = SecondaryResourceRetryTracker.startAttemptCount(resource);
+      long attemptCount = takeResult.attemptCount();
       while (true) {
         try {
           current = Optional.ofNullable(client.resource(resource).create());
-          SecondaryResourceRetryTracker.clear(resource);
           break;
         } catch (KubernetesClientException e) {
           if (log.isErrorEnabled()) {
@@ -166,7 +208,6 @@ public final class ReconcilerUtils {
             if (isConflictForExistingResource(e)) {
               current = getResource(client, resource);
               if (current.isPresent()) {
-                SecondaryResourceRetryTracker.clear(resource);
                 return current;
               }
             }
@@ -176,15 +217,12 @@ public final class ReconcilerUtils {
             // GET to avoid a duplicate create for transport failures, timeouts and transient 5xx
             current = getResource(client, resource);
             if (current.isPresent()) {
-              SecondaryResourceRetryTracker.clear(resource);
               return current;
             }
           } else {
-            SecondaryResourceRetryTracker.clear(resource);
             throw e;
           }
           if (++attemptCount > maxAttempts) {
-            SecondaryResourceRetryTracker.clear(resource);
             log.error("Max Retries exceeded while trying to create resource");
             throw e;
           }
@@ -194,7 +232,7 @@ public final class ReconcilerUtils {
             long maxBlockingDelayMillis =
                 API_SECONDARY_RESOURCE_CREATE_MAX_BLOCKING_DELAY_MILLIS.getValue();
             if (delayMillis > maxBlockingDelayMillis) {
-              SecondaryResourceRetryTracker.recordAttemptCount(resource, attemptCount);
+              retryTracker.record(retryKey, attemptCount, maxAttempts, delayMillis, e.getCode());
               throw new SecondaryResourceBackoffException(
                   resource, Duration.ofMillis(delayMillis), attemptCount, maxAttempts, e);
             }
@@ -202,8 +240,6 @@ public final class ReconcilerUtils {
           }
         }
       }
-    } else {
-      SecondaryResourceRetryTracker.clear(resource);
     }
     return current;
   }

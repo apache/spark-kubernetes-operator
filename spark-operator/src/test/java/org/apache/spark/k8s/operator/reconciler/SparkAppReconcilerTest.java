@@ -408,9 +408,9 @@ class SparkAppReconcilerTest {
         return mockResource;
     }
 
-    private void setFastBackoff() {
+    private void setFastBackoff(long initialBackoffMillis) {
         setConfigKey(API_SECONDARY_RESOURCE_CREATE_MAX_ATTEMPTS, 3L);
-        setConfigKey(API_SECONDARY_RESOURCE_CREATE_INITIAL_BACKOFF_MILLIS, 5000L);
+        setConfigKey(API_SECONDARY_RESOURCE_CREATE_INITIAL_BACKOFF_MILLIS, initialBackoffMillis);
         setConfigKey(API_SECONDARY_RESOURCE_CREATE_MAX_BACKOFF_MILLIS, 10000L);
         setConfigKey(API_SECONDARY_RESOURCE_CREATE_BACKOFF_JITTER_MILLIS, 0L);
         setConfigKey(API_SECONDARY_RESOURCE_CREATE_BACKOFF_MULTIPLIER, 2.0);
@@ -429,10 +429,10 @@ class SparkAppReconcilerTest {
         setConfigKey(API_SECONDARY_RESOURCE_CREATE_BACKOFF_MULTIPLIER, multiplier);
     }
 
-    private Pod buildTestPod() {
+    private Pod buildTestPod(String name) {
         return new PodBuilder()
                 .withNewMetadata()
-                .withName("backoff-conflict-pod")
+                .withName(name)
                 .withNamespace("default")
                 .endMetadata()
                 .build();
@@ -446,16 +446,53 @@ class SparkAppReconcilerTest {
         long savedJitter = API_SECONDARY_RESOURCE_CREATE_BACKOFF_JITTER_MILLIS.getValue();
         double savedMultiplier = API_SECONDARY_RESOURCE_CREATE_BACKOFF_MULTIPLIER.getValue();
         try {
-            setFastBackoff();
-            Pod pod = buildTestPod();
+            // 1000ms initial backoff stays within the default 3000ms blocking threshold, so the
+            // retry sleeps in place and succeeds on the second attempt.
+            setFastBackoff(1000L);
+            Pod pod = buildTestPod("backoff-conflict-inline-pod");
             NamespaceableResource<Pod> mockResource = mockSecondaryResource(pod);
             KubernetesClientException conflict =
                     new KubernetesClientException("conflict", HTTP_CONFLICT, null);
             when(mockResource.get()).thenReturn(null);
             when(mockResource.create()).thenThrow(conflict).thenReturn(pod);
 
+            long start = System.nanoTime();
+            Optional<Pod> result = ReconcilerUtils.getOrCreateSecondaryResource(mockClient, pod);
+            long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
+
+            assertTrue(result.isPresent());
+            assertTrue(elapsedMillis >= 1000L,
+                    "Expected in-place backoff sleep of at least 1000ms, but was: "
+                            + elapsedMillis + "ms");
+            verify(mockResource, times(2)).create();
+        } finally {
+            restoreBackoffDefaults(
+                    savedMaxAttempts,
+                    savedInitialBackoff,
+                    savedMaxBackoff,
+                    savedJitter,
+                    savedMultiplier);
+        }
+    }
+
+    @Test
+    void secondaryResourceCreationParksOnConflictAboveBlockingThreshold() {
+        long savedMaxAttempts = API_SECONDARY_RESOURCE_CREATE_MAX_ATTEMPTS.getValue();
+        long savedInitialBackoff = API_SECONDARY_RESOURCE_CREATE_INITIAL_BACKOFF_MILLIS.getValue();
+        long savedMaxBackoff = API_SECONDARY_RESOURCE_CREATE_MAX_BACKOFF_MILLIS.getValue();
+        long savedJitter = API_SECONDARY_RESOURCE_CREATE_BACKOFF_JITTER_MILLIS.getValue();
+        double savedMultiplier = API_SECONDARY_RESOURCE_CREATE_BACKOFF_MULTIPLIER.getValue();
+        try {
             // The 5000ms initial backoff exceeds the default blocking threshold, so the retry is
             // parked via a requeue instead of blocking the reconciler thread with Thread.sleep.
+            setFastBackoff(5000L);
+            Pod pod = buildTestPod("backoff-conflict-park-pod");
+            NamespaceableResource<Pod> mockResource = mockSecondaryResource(pod);
+            KubernetesClientException conflict =
+                    new KubernetesClientException("conflict", HTTP_CONFLICT, null);
+            when(mockResource.get()).thenReturn(null);
+            when(mockResource.create()).thenThrow(conflict).thenReturn(pod);
+
             SecondaryResourceBackoffException ex =
                     assertThrows(
                             SecondaryResourceBackoffException.class,

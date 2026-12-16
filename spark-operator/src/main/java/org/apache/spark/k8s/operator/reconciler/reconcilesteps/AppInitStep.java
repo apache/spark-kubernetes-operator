@@ -55,6 +55,7 @@ import org.apache.spark.k8s.operator.status.ApplicationStatus;
 import org.apache.spark.k8s.operator.utils.EventUtils;
 import org.apache.spark.k8s.operator.utils.ReconcilerUtils;
 import org.apache.spark.k8s.operator.utils.SecondaryResourceBackoffException;
+import org.apache.spark.k8s.operator.utils.SecondaryResourceRetryTracker;
 import org.apache.spark.k8s.operator.utils.SparkAppStatusRecorder;
 
 /** Request all driver and its resources when starting an attempt. */
@@ -123,6 +124,13 @@ public final class AppInitStep extends AppReconcileStep {
         return ReconcileProgress.completeAndRequeueAfter(Duration.between(now, restartTime));
       }
     }
+    Optional<Duration> remainingBackoff = SecondaryResourceRetryTracker.remainingBackoffFor(app);
+    if (remainingBackoff.isPresent()) {
+      log.debug(
+          "Parked secondary resource creation retry is not due yet, requeueing in {}.",
+          remainingBackoff.get());
+      return ReconcileProgress.completeAndRequeueAfter(remainingBackoff.get());
+    }
     try {
       Optional<ReconcileProgress> kueueHold = holdForKueueAdmission(context, app, driverRequested);
       if (kueueHold.isPresent()) {
@@ -181,10 +189,11 @@ public final class AppInitStep extends AppReconcileStep {
    */
   private Optional<ReconcileProgress> requestDriverAndResources(
       SparkAppContext context, SparkAppStatusRecorder statusRecorder) {
+    SparkApplication app = context.getResource();
     List<HasMetadata> preResourcesSpec = context.getDriverPreResourcesSpec();
     for (HasMetadata resource : preResourcesSpec) {
       Optional<HasMetadata> createdResource =
-          ReconcilerUtils.getOrCreateSecondaryResource(context.getClient(), resource);
+          ReconcilerUtils.getOrCreateSecondaryResource(context.getClient(), resource, app);
       if (createdResource.isEmpty()) {
         return Optional.of(
             appendStateAndImmediateRequeue(
@@ -193,7 +202,7 @@ public final class AppInitStep extends AppReconcileStep {
     }
     Optional<Pod> driverPod =
         ReconcilerUtils.getOrCreateSecondaryResource(
-            context.getClient(), context.getDriverPodSpec());
+            context.getClient(), context.getDriverPodSpec(), app);
     if (driverPod.isPresent()) {
       DriverResourceDecorator decorator = new DriverResourceDecorator(driverPod.get());
       preResourcesSpec.forEach(decorator::decorate);
@@ -202,7 +211,7 @@ public final class AppInitStep extends AppReconcileStep {
       driverResources.forEach(decorator::decorate);
       for (HasMetadata resource : driverResources) {
         Optional<HasMetadata> createdResource =
-            ReconcilerUtils.getOrCreateSecondaryResource(context.getClient(), resource);
+            ReconcilerUtils.getOrCreateSecondaryResource(context.getClient(), resource, app);
         if (createdResource.isEmpty()) {
           return Optional.of(
               appendStateAndImmediateRequeue(
@@ -346,11 +355,10 @@ public final class AppInitStep extends AppReconcileStep {
    * @param e The exception carrying the requeue delay.
    * @return The progress to requeue the reconcile after the delay.
    */
-  private ReconcileProgress requeueAfterBackoff(SecondaryResourceBackoffException e) {
+  private ReconcileProgress requeueAfterBackoff(final SecondaryResourceBackoffException e) {
     log.info(
-        "Parking retry of resource creation instead of blocking the reconciler thread, "
-            + "requeueing in {}.",
-        e.getRequeueAfter());
+        "Parking retry of resource creation instead of blocking the reconciler thread. {}",
+        e.getMessage());
     return ReconcileProgress.completeAndRequeueAfter(e.getRequeueAfter());
   }
 

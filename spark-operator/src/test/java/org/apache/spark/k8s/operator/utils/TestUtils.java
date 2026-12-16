@@ -27,6 +27,8 @@ import java.lang.reflect.Field;
 import java.util.Map;
 
 import io.fabric8.kubernetes.api.model.ObjectMeta;
+import io.fabric8.kubernetes.api.model.StatusBuilder;
+import io.fabric8.kubernetes.client.KubernetesClientException;
 
 import org.apache.spark.k8s.operator.Constants;
 import org.apache.spark.k8s.operator.SparkApplication;
@@ -35,6 +37,18 @@ import org.apache.spark.k8s.operator.config.ConfigOption;
 public final class TestUtils {
 
   private TestUtils() {}
+
+  public static KubernetesClientException tooManyRequests(int retryAfterSeconds) {
+    return new KubernetesClientException(
+        "Too Many Requests",
+        429,
+        new StatusBuilder()
+            .withCode(429)
+            .withNewDetails()
+            .withRetryAfterSeconds(retryAfterSeconds)
+            .endDetails()
+            .build());
+  }
 
   public static SparkApplication createMockApp(String namespace) {
     SparkApplication cr = new SparkApplication();

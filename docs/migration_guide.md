@@ -49,6 +49,19 @@ affect building the project, CI, tests or examples.
   reconciliations like 0.8 and earlier, while 0.9 through 1.1 counted the failed ones too. To count
   both, add `operator_sdk_sparkapplication_reconciliation_failed_total` and
   `operator_sdk_sparkcluster_reconciliation_failed_total` to them respectively.
+- Since 1.2.0, when retrying the creation of a secondary resource (driver resources or a Kueue
+  Workload) requires a backoff delay longer than
+  `spark.kubernetes.operator.api.secondaryResourceCreateMaxBlockingDelayMillis` (`3000` ms by
+  default), the operator requeues the reconciliation after that delay instead of blocking the
+  reconciler thread with `Thread.sleep`. With the default backoff settings this only happens for a
+  server-requested `Retry-After` above 3 seconds, while a deployment that raised
+  `spark.kubernetes.operator.api.secondaryResourceCreateInitialBackoffMillis`,
+  `spark.kubernetes.operator.api.secondaryResourceCreateBackoffMultiplier` or
+  `spark.kubernetes.operator.api.secondaryResourceCreateMaxAttempts` so that an exponential backoff
+  exceeds 3 seconds now requeues instead of sleeping in place. To restore the previous in-place
+  sleep behavior, set `spark.kubernetes.operator.api.secondaryResourceCreateMaxBlockingDelayMillis`
+  to at least `spark.kubernetes.operator.api.secondaryResourceCreateMaxBackoffMillis` +
+  `spark.kubernetes.operator.api.secondaryResourceCreateBackoffJitterMillis`.
 
 ### SparkApplication
 

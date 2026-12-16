@@ -930,8 +930,10 @@ public final class SparkOperatorConf {
 
   /**
    * Maximum backoff delay (in milliseconds) the reconciler still blocks a thread for with
-   * Thread.sleep when creating secondary resources. A delay above this is requeued instead,
-   * since parking it would cost more in reconcile-queue latency than the wait it would save.
+   * Thread.sleep when creating secondary resources. Short delays at or below this threshold are
+   * slept in place, since parking them would cost more in reconcile-queue latency than the wait
+   * they would save; longer delays above this threshold are requeued instead of blocking a
+   * reconciler thread.
    */
   public static final ConfigOption<Long> API_SECONDARY_RESOURCE_CREATE_MAX_BLOCKING_DELAY_MILLIS =
       ConfigOption.<Long>builder()

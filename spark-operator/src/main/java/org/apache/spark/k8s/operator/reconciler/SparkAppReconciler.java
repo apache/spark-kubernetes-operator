@@ -64,6 +64,7 @@ import org.apache.spark.k8s.operator.reconciler.reconcilesteps.AppValidateStep;
 import org.apache.spark.k8s.operator.utils.EventUtils;
 import org.apache.spark.k8s.operator.utils.LoggingUtils;
 import org.apache.spark.k8s.operator.utils.ReconcilerUtils;
+import org.apache.spark.k8s.operator.utils.SecondaryResourceRetryTracker;
 import org.apache.spark.k8s.operator.utils.SparkAppStatusRecorder;
 import org.apache.spark.k8s.operator.utils.SparkAppStatusUtils;
 
@@ -270,6 +271,7 @@ public class SparkAppReconciler implements Reconciler<SparkApplication>, Cleaner
       trackedMDC.reset();
     }
     sparkAppStatusRecorder.removeCachedStatus(sparkApplication);
+    SecondaryResourceRetryTracker.clearFor(sparkApplication);
     return DeleteControl.defaultDelete();
   }
 }
