@@ -30,6 +30,19 @@ affect building the project, CI, tests or examples.
 
 ### Operator
 
+- Since 1.2.0, the histograms of the `operator.sdk` metrics source, which time the controller
+  executions, i.e. the reconciliations and cleanups, record nanoseconds. 1.1 cut the durations
+  down to whole seconds, so an execution under one second, which most are, was recorded as `0`,
+  and the quantiles and `_sum` of these histograms were mostly `0`. The default text-based
+  Prometheus format exports them in seconds under the same names as before, e.g.
+  `operator_sdk_sparkapplication_sparkappreconciler_reconcile_resource`, so only their values
+  change. The exception is a namespace containing `nanos`, e.g. `team-nanos`, whose histograms
+  1.1 also divided by 1e9 and renamed by replacing `_nanos` with `_seconds`, e.g. to
+  `team_seconds`. Their names are no longer rewritten and their values are no longer divided by
+  1e9, so they grow by about 1e9x. Spark's `PrometheusServlet`, which exports them with
+  `spark.kubernetes.operator.metrics.prometheusTextBasedFormatEnabled=false`, reports their values
+  in nanoseconds instead of whole seconds, so they also grow by about 1e9x. Update the queries and
+  dashboards accordingly.
 - Since 1.2.0, the `reconciliation.cleanup` counters of the Java Operator SDK metrics are named
   after the kind of the custom resource like the other `operator.sdk` metrics, e.g.
   `operator.sdk.sparkapplication.reconciliation.cleanup` and
