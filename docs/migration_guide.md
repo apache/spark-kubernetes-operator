@@ -43,6 +43,38 @@ affect building the project, CI, tests or examples.
   `spark.kubernetes.operator.metrics.prometheusTextBasedFormatEnabled=false`, reports their values
   in nanoseconds instead of whole seconds, so they also grow by about 1e9x. Update the queries and
   dashboards accordingly.
+- Since 1.2.0, the `reconciliation.cleanup` counters of the Java Operator SDK metrics are named
+  after the kind of the custom resource like the other `operator.sdk` metrics, e.g.
+  `operator.sdk.sparkapplication.reconciliation.cleanup` and
+  `operator.sdk.sparkcluster.<namespace>.reconciliation.cleanup`. 1.1 named them
+  `operator.sdk.resourceid.reconciliation.cleanup` and
+  `operator.sdk.resourceid.<namespace>.reconciliation.cleanup`, and counted the cleanups of
+  `SparkApplication` and `SparkCluster` resources together. Update the dashboards and alerts which
+  use the old names, e.g. `operator_sdk_resourceid_reconciliation_cleanup_total` in Prometheus. To
+  get the count of 1.1, add up the counters of both kinds.
+- Since 1.2.0, the `operator_sdk_*_reconciliations_executions_total` and
+  `operator_sdk_*_reconciliations_queue_size_total` metrics, which track the reconciliations in
+  progress, decrease when a reconciliation finishes, whether it succeeds or fails. 0.9 through 1.1
+  decreased them only when a reconciliation succeeded, so they grew by one with every failed
+  reconciliation until the operator restarted. Also,
+  `operator_sdk_sparkapplication_reconciliation_finished_total` and
+  `operator_sdk_sparkcluster_reconciliation_finished_total` count only the successful
+  reconciliations like 0.8 and earlier, while 0.9 through 1.1 counted the failed ones too. To count
+  both, add `operator_sdk_sparkapplication_reconciliation_failed_total` and
+  `operator_sdk_sparkcluster_reconciliation_failed_total` to them respectively.
+
+### SparkApplication
+
+- Since 1.2.0, the `Ingress`, `HTTPRoute` and `GRPCRoute` of `spec.driverServiceIngressList`,
+  `spec.driverHttpRouteList` and `spec.driverGrpcRouteList` are created in the namespace of the
+  application like their Services, ignoring `ingressMetadata.namespace`,
+  `httpRouteMetadata.namespace` and `grpcRouteMetadata.namespace`. 1.1 created them in the given
+  namespace, where they did not work, since their default rule referred to a Service of the same
+  name in that namespace, and Kubernetes treats an owner reference to the driver pod in another
+  namespace as absent, so they were subject to garbage collection. Likewise, their Services are
+  created in the namespace of the application even if the driver pod template sets another one,
+  and so are the resources which the feature steps of `spark.kubernetes.driver.pod.featureSteps`
+  return with another namespace. There is no way to restore the previous behavior.
 
 ## Upgrading from 1.0 to 1.1
 
@@ -62,6 +94,12 @@ affect building the project, CI, tests or examples.
   helm pull spark/spark-kubernetes-operator --version 1.9.0 --untar
   kubectl replace -f spark-kubernetes-operator/crds/
   ```
+
+- Since 1.1.0, the `v1` CRD of `SparkApplication` no longer has `sessionPersistence.idleTimeout` in
+  the `rules` of `spec.driverHttpRouteList[].httpRouteSpec` and
+  `spec.driverGrpcRouteList[].grpcRouteSpec`, since the Gateway API model of Kubernetes Client
+  7.9.0 (Gateway API 1.6.0) dropped it. Once the CRD is replaced, the API server drops the field
+  from the resources, so remove it from them. There is no way to restore it.
 
 ### Helm Chart
 
@@ -221,6 +259,15 @@ affect building the project, CI, tests or examples.
 - Since 1.1.0, a sidecar container of the driver pod, i.e. an init container with
   `restartPolicy: Always`, no longer fails the application when it exits with a non-zero code,
   since Kubernetes restarts it and does not fail the pod for it.
+- Since 1.1.0, the operator builds the driver pod with Apache Spark 4.3.0 instead of 4.2.0,
+  whatever `spec.runtimeVersions.sparkVersion` is, so the driver container always takes its
+  `allowPrivilegeEscalation` from `spark.kubernetes.driver.securityContext.allowPrivilegeEscalation`,
+  which is `false` by default. 1.0 kept a `true` set by the driver pod template. To restore the
+  behavior before 1.1.0, set the property to `true` in `spec.sparkConf`.
+- Since 1.1.0, for the same reason, the `SPARK_USER` environment variable of the driver container
+  is `spec.proxyUser` if it is set. 1.0 always used the user of the operator process, e.g. `spark`.
+  To restore the behavior before 1.1.0, set `spark.kubernetes.driverEnv.SPARK_USER` to that user in
+  `spec.sparkConf`.
 
 ### SparkCluster
 
@@ -228,6 +275,9 @@ The changes of the master and worker resources below apply when the operator cre
 a `SparkCluster` created after the upgrade. A running `SparkCluster` keeps its resources until it
 is recreated, e.g. by suspending and resuming it with [`spec.suspend`](spark_custom_resources.md#suspend).
 
+- Since 1.1.0, the master and worker containers use the `apache/spark:4.3.0` image instead of
+  `apache/spark:4.2.0` when `spark.kubernetes.container.image` is not set in `spec.sparkConf`. To
+  restore the behavior before 1.1.0, set it to `apache/spark:4.2.0`.
 - Since 1.1.0, the workers start the external shuffle service by default, so that dynamic
   allocation works out of the box. To restore the behavior before 1.1.0, set
   `spark.shuffle.service.enabled` to `false` in `spec.sparkConf`.

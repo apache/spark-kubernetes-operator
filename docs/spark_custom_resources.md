@@ -51,12 +51,12 @@ spec:
     spark.dynamicAllocation.enabled: "true"
     spark.dynamicAllocation.maxExecutors: "3"
     spark.kubernetes.authenticate.driver.serviceAccountName: "spark"
-    spark.kubernetes.container.image: "apache/spark:4.2.0-scala"
+    spark.kubernetes.container.image: "apache/spark:4.3.0-scala"
   applicationTolerations:
     resourceRetainPolicy: OnFailure
     ttlAfterStopMillis: 10000
   runtimeVersions:
-    sparkVersion: "4.2.0"
+    sparkVersion: "4.3.0"
 ```
 
 After application is submitted, Operator will add status information to your application based on
@@ -557,7 +557,7 @@ spec:
   mainClass: "org.apache.spark.examples.SparkPi"
   jars: "local:///opt/spark/examples/jars/spark-examples.jar"
   runtimeVersions:
-    sparkVersion: "4.2.0"
+    sparkVersion: "4.3.0"
 ```
 
 * Setting it to `true` on a `SparkApplication` whose driver is requested, i.e. from
@@ -650,7 +650,7 @@ spec:
   sparkConf:
     spark.executor.instances: "1"
   runtimeVersions:
-    sparkVersion: "4.2.0"
+    sparkVersion: "4.3.0"
 ```
 
 The following table summarizes which Kueue features are supported. The items after it describe the
@@ -684,6 +684,7 @@ relates it to the reconciliation.
 | Defaulting the queue name to the `default` `LocalQueue` of the namespace  | Not supported       | A resource without the `kueue.x-k8s.io/queue-name` label is not queued even if its namespace has a `LocalQueue` named `default`, so set the label explicitly, e.g. `kueue.x-k8s.io/queue-name: default`.                                     |
 | `SparkCluster` with `minWorkers < maxWorkers`                             | Not supported       | Such a `SparkCluster` fails with `SchedulingFailure` instead of being queued.                                                                                                                                                                |
 | Pod template files (`spark.kubernetes.{driver,executor}.podTemplateFile`) | Not supported       | A `SparkApplication` whose pod template is set only in such a file fails with `SchedulingFailure`, so set it in the [spec](#pod-template-support) instead.                                                                                   |
+| Resource configurations set in application code, e.g. `SparkConf#set`     | Not supported       | The `Workload` reserves the executors which the spec requests, but the code takes precedence, so more or larger executors exceed its reserved quota, and fewer ones leave it without `PodsReady`. Set them in `spec.sparkConf` instead.      |
 
 * The Helm chart sets `spark.kubernetes.operator.kueue.enabled` together with the Kueue RBAC rules
   when `operatorRbac.kueue.enabled` is set. Kueue and its `LocalQueue` must exist as well. See

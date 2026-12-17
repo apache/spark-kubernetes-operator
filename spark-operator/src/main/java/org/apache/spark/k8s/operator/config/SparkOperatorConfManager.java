@@ -79,7 +79,9 @@ public class SparkOperatorConfManager {
   }
 
   /**
-   * Returns the current value for a given configuration key, considering dynamic overrides.
+   * Returns the current value for a given configuration key, considering dynamic overrides. An
+   * empty override is treated as unset, so the initial value applies, just as
+   * {@link ConfigOption#getValue()} resolves an unset or empty value to the default value.
    *
    * @param key The configuration key.
    * @return The resolved configuration value.
