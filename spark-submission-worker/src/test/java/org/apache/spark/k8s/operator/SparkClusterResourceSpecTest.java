@@ -202,6 +202,13 @@ class SparkClusterResourceSpecTest {
     assertEquals(
         LABEL_SPARK_ROLE_MASTER_VALUE,
         statefulSet2.getSpec().getTemplate().getMetadata().getLabels().get(LABEL_SPARK_ROLE_NAME));
+    assertEquals(
+        Map.of(
+            LABEL_SPARK_CLUSTER_NAME,
+            "cluster-name",
+            LABEL_SPARK_ROLE_NAME,
+            LABEL_SPARK_ROLE_MASTER_VALUE),
+        statefulSet2.getSpec().getSelector().getMatchLabels());
   }
 
   @Test
@@ -277,6 +284,13 @@ class SparkClusterResourceSpecTest {
     assertEquals(
         LABEL_SPARK_ROLE_WORKER_VALUE,
         statefulSet2.getSpec().getTemplate().getMetadata().getLabels().get(LABEL_SPARK_ROLE_NAME));
+    assertEquals(
+        Map.of(
+            LABEL_SPARK_CLUSTER_NAME,
+            "cluster-name",
+            LABEL_SPARK_ROLE_NAME,
+            LABEL_SPARK_ROLE_WORKER_VALUE),
+        statefulSet2.getSpec().getSelector().getMatchLabels());
   }
 
   @Test
